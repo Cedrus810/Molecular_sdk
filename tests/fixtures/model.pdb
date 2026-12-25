@@ -1,0 +1,12 @@
+CRYST1   10.000   10.000   10.000  90.00  90.00  90.00 P 1           1
+MODEL        1
+ATOM      7    C GLY A   7B      1.000   2.000   3.000  1.00 20.00           C  
+ATOM     42    O GLY A   7B      2.000   2.000   3.000  1.00 20.00           O  
+CONECT    7   42
+ENDMDL
+MODEL        2
+ATOM      7    C GLY A   7B      1.100   2.000   3.000  1.00 20.00           C  
+ATOM     42    O GLY A   7B      2.100   2.000   3.000  1.00 20.00           O  
+CONECT    7   42
+ENDMDL
+END

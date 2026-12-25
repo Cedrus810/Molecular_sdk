@@ -1,0 +1,224 @@
+[[fixture]]
+id = "F01"
+name = "tiny.xyz"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "507bee4ed2ce15018c0dbb14a922d5f3d86de8cf51e5f7a2f59b10c5e4fd686e"
+expected = "two frames, carbon and oxygen, coordinates interpreted as angstrom when requested"
+
+[[fixture]]
+id = "F03"
+name = "box.gro"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "8b2fcd58978df2dcf889563cb705e7748bda251b7a76bb61cd3538f4ea80b20c"
+expected = "12 particles, velocities, nine-component tilted box, and fixed-column round trip"
+
+[[fixture]]
+id = "F02"
+name = "model.pdb"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "f50aac7358b317ee63ecb28b4e85c88634828cf08163211a812b50f456cf7c6f"
+expected = "two models, insertion code, non-continuous atom serials, file-level CRYST1, and CONECT"
+
+[[fixture]]
+id = "F04"
+name = "run.xtc"
+source = "chemfiles/xdrfile reference generator"
+license = "CC0-1.0"
+generator = "tests/interop/xtc_reference.c generate"
+sha256 = "172312cbc9ebd9c283abaa00b7afc190ce46d8ed46811db97761118b75b64b86"
+expected = "100 frames, step 50, 0.1 ps interval, same particle order as F03"
+
+[[fixture]]
+id = "F05"
+name = "external.h5"
+source = "libhdf5 C H5MD domain generator"
+license = "CC0-1.0"
+generator = "tests/interop/h5md_domain_reference.c generate"
+sha256 = "f6df5c271a21df49f291b1d4a2120ae2fd902354acd6e128419b51a4e704c969"
+expected = "four frames, two particles, nm/ps units, variable triclinic box, and cross-chunk position data"
+
+[[fixture]]
+id = "F06"
+name = "gromacs/system.top"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "f7fa912b0818f41948553cf9ee2b0a502935b29b9624c903c400037d83fa9fa8"
+expected = "controlled includes, macros, molecule instantiation, and M03 system expansion"
+
+[[fixture]]
+id = "F07"
+name = "gromacs/forcefield.itp"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "e113be65c465cda06a643491d7ade704c24a240112daf7ed99f17bb1e493da8c"
+expected = "defaults, atom types, nonbonded override, pair type, and conditional macro section"
+
+[[fixture]]
+id = "F08"
+name = "gromacs/molecules.itp"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "249ab0fd102bbed0a586b393fc2b6abf541ee4782e238ea049b710665222d37a"
+expected = "four-atom chain, multiple dihedral potentials, 1-4 pair, and constrained second molecule"
+
+[[fixture]]
+id = "F09"
+name = "gromacs/run.mdp"
+source = "hand-authored"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "c4c8beccc2ce71feca7fa629326713abd29bb2bf32669011e1ada568ce55bcb5"
+expected = "periodic boundary, cutoff Coulomb, and force-switch settings"
+
+[[fixture]]
+id = "F10"
+name = "openmm/system.xml"
+source = "hand-authored from OpenMM XmlSerializer schema"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "2702e7abb0bedeec15efdd7b3e8fa595a3207a0a955bd46a9c43097c90d25fb3"
+expected = "serialized System with particles, constraints, harmonic bonds/angles, multiple torsions, nonbonded exceptions, and CMMotionRemover"
+
+[[fixture]]
+id = "F11"
+name = "amber/chain.prmtop"
+source = "hand-authored from AMBER prmtop specification"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "f9670d6bc77f2757ebc34d2e63693624dd90a7632fb77188e890ff4eb5590eae"
+expected = "four-atom chain with packed bonded indexes, exclusions, 1-4 scaling, LJ A/B coefficients, and periodic box"
+
+[[fixture]]
+id = "F12"
+name = "amber/chain.inpcrd"
+source = "hand-authored from AMBER inpcrd specification"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "d3f84f61b8924df067f3687288852c6ce73ed46864824ad37ad8439b8184fa8b"
+expected = "four atom coordinates, optional time, velocity block, and orthogonal box in AMBER fixed-width format"
+
+[[fixture]]
+id = "F13"
+name = "gromacs/validation.gro"
+source = "hand-authored for M07 single-point validation"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "4bdce2d999bde0253c873c5b7f1555071ce5b507f5c514582a396c0db2d62151"
+expected = "eight atoms matching the expanded GROMACS system, compact nonbonded geometry, and periodic box"
+
+[[fixture]]
+id = "F14"
+name = "gromacs/validation.mdp"
+source = "hand-authored for M07 single-point validation"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "4be1e1aaea0cf9bd00c2fef52c8ac92153431aa5c264d3f363effb4c771d9db8"
+expected = "zero-step periodic cutoff run without switching, dispersion correction, or constraints"
+
+[[fixture]]
+id = "F15"
+name = "openmm/nonperiodic-system.xml"
+source = "hand-authored from OpenMM XmlSerializer schema"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "59694ad4bf584b2f0c5714ccb6520cf286c6cdb1059964265d4c37de7683b466"
+expected = "five-particle nonperiodic NoCutoff System with harmonic bonds/angles, multiple torsions, and exceptions"
+
+[[fixture]]
+id = "F16"
+name = "openmm/validation-coordinates.txt"
+source = "hand-authored for M07 single-point validation"
+license = "CC0-1.0"
+generator = "static fixture"
+sha256 = "7d5d880cb9194ee461b851afa4d1420c72cf02752b7be442fca0a3b4c15ee80b"
+expected = "five fixed coordinate triples in nm matching the nonperiodic OpenMM System"
+
+[[fixture]]
+id = "F17"
+name = "amber/ala-dipeptide.prmtop"
+source = "generated by AmberTools tleap with leaprc.protein.ff14SB"
+license = "to be confirmed (contains Amber ff14SB parameters)"
+generator = "tleap: m = sequence { ACE ALA NME }; saveamberparm m ala-dipeptide.prmtop ala-dipeptide.inpcrd"
+sha256 = "588fd399113b0ba5c3a437ed8ae39bbb5d5c122535fe1b54959e6ec8eae64a03"
+expected = "22-atom ACE-ALA-NME topology with zero-based packed indexes and placeholder exclusions as written by tleap"
+
+[[fixture]]
+id = "F18"
+name = "amber/ala-dipeptide.inpcrd"
+source = "generated by AmberTools tleap with leaprc.protein.ff14SB"
+license = "to be confirmed (contains Amber ff14SB parameters)"
+generator = "tleap: m = sequence { ACE ALA NME }; saveamberparm m ala-dipeptide.prmtop ala-dipeptide.inpcrd"
+sha256 = "b8a151fd35b909de52b7f50b09f4a0c9fc5221d0b423c6a9ec3133bf867c4954"
+expected = "22 coordinate triples matching F17"
+
+[[fixture]]
+id = "F19"
+name = "openmm/solvated-system.xml"
+source = "generated by AmberTools tleap and OpenMM"
+license = "to be confirmed (contains Amber ff14SB parameters)"
+generator = "tleap solvatebox TIP3PBOX 9.0 on F17, then OpenMM 8.5.2 AmberPrmtopFile.createSystem (CutoffPeriodic 0.9 nm, no dispersion correction) and XmlSerializer"
+sha256 = "baa722de8c5fd7167c26d3c702cf5066e271b4a3f516cc26cb50399517eff3e6"
+expected = "1546-particle periodic reaction-field System"
+
+[[fixture]]
+id = "F20"
+name = "openmm/solvated-coordinates.txt"
+source = "generated by AmberTools tleap and OpenMM"
+license = "to be confirmed (contains Amber ff14SB parameters)"
+generator = "coordinates of F22 in nm"
+sha256 = "fe3ffa6824175f62ae88f90396e402acc50921f15ac3bed0694a02efc51b97d8"
+expected = "1546 coordinate triples matching F19"
+
+[[fixture]]
+id = "F21"
+name = "amber/solvated.prmtop"
+source = "generated by AmberTools tleap and OpenMM"
+license = "to be confirmed (contains Amber ff14SB parameters)"
+generator = "tleap solvatebox TIP3PBOX 9.0 on F17"
+sha256 = "1fdc8f5f6756c9dd3e0f134a11d76828168919fcefc2b0b28933243644e7f3f4"
+expected = "1546-atom solvated topology with a rectangular box"
+
+[[fixture]]
+id = "F22"
+name = "amber/solvated.inpcrd"
+source = "generated by AmberTools tleap and OpenMM"
+license = "to be confirmed (contains Amber ff14SB parameters)"
+generator = "tleap solvatebox TIP3PBOX 9.0 on F17"
+sha256 = "a4bfbea7b037fa99f0118c0e422e1f6dc92bd76047f5f8e2788deeacade1d697"
+expected = "1546 coordinate triples and box matching F21"
+
+[[fixture]]
+id = "F23"
+name = "gromacs/solvated.top"
+source = "generated with GROMACS 2026.3"
+license = "to be confirmed (contains GROMACS amber99sb-ildn parameters and test data)"
+generator = "gmx pdb2gmx (amber99sb-ildn, tip3p) on GROMACS test file A.pdb, then grompp -pp; waters placed on a grid"
+sha256 = "b36669205c67b96e7c95e26531c7c0660e70f27ec885edd4e5ce0f3ea400d8db"
+expected = "252-atom peptide with typed bonded parameters and SETTLE water, preprocessed by grompp"
+
+[[fixture]]
+id = "F24"
+name = "gromacs/solvated.gro"
+source = "generated with GROMACS 2026.3"
+license = "to be confirmed (contains GROMACS amber99sb-ildn parameters and test data)"
+generator = "gmx pdb2gmx (amber99sb-ildn, tip3p) on GROMACS test file A.pdb, then grompp -pp; waters placed on a grid"
+sha256 = "72ad5a7f387ec4157e18bc9b100537795fa78992ee8aeae17ee3365bb41686e1"
+expected = "1107 atoms: peptide and 285 grid-placed waters in a rectangular box"
+
+[[fixture]]
+id = "F25"
+name = "gromacs/solvated.mdp"
+source = "generated with GROMACS 2026.3"
+license = "to be confirmed (contains GROMACS amber99sb-ildn parameters and test data)"
+generator = "static fixture"
+sha256 = "c34bb036cb7f899444c4dd0c8fca20ae42aa35317bc5c52d69a810f0317393e5"
+expected = "zero-step plain cutoff at 0.9 nm without potential shifts"

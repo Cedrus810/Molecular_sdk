@@ -1,0 +1,15 @@
+[package]
+name = "h5probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+hdf5-pure = { version = "0.49.0-rc.1", default-features = true }
+hdf5-no-c = "0.1.3"
+ndarray = "0.15"
+
+[lints]
+workspace = true

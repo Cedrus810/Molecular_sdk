@@ -1,0 +1,60 @@
+<?xml version="1.0" ?>
+<System type="System" version="1" openmmVersion="8.6">
+  <PeriodicBoxVectors>
+    <A x="2.0" y="0.0" z="0.0"/>
+    <B x="0.0" y="2.0" z="0.0"/>
+    <C x="0.0" y="0.0" z="2.0"/>
+  </PeriodicBoxVectors>
+  <Particles>
+    <Particle mass="12.011"/>
+    <Particle mass="1.008"/>
+    <Particle mass="12.011"/>
+    <Particle mass="1.008"/>
+    <Particle mass="15.999"/>
+  </Particles>
+  <Constraints>
+    <Constraint p1="0" p2="3" d="0.25"/>
+  </Constraints>
+  <Forces>
+    <Force type="HarmonicBondForce" version="2" forceGroup="0" name="bonds" usesPeriodic="0">
+      <Bonds>
+        <Bond p1="0" p2="1" d="0.109" k="1000"/>
+        <Bond p1="1" p2="2" d="0.153" k="500"/>
+        <Bond p1="2" p2="3" d="0.109" k="1000"/>
+      </Bonds>
+    </Force>
+    <Force type="HarmonicAngleForce" version="2" forceGroup="0" name="angles" usesPeriodic="0">
+      <Angles>
+        <Angle p1="0" p2="1" p3="2" a="1.910" k="100"/>
+        <Angle p1="1" p2="2" p3="3" a="1.910" k="100"/>
+      </Angles>
+    </Force>
+    <Force type="PeriodicTorsionForce" version="2" forceGroup="0" name="torsions" usesPeriodic="0">
+      <Torsions>
+        <Torsion p1="0" p2="1" p3="2" p4="3" periodicity="3" phase="3.141592653589793" k="2"/>
+        <Torsion p1="0" p2="1" p3="2" p4="3" periodicity="1" phase="0" k="1"/>
+      </Torsions>
+    </Force>
+    <Force type="NonbondedForce" version="4" forceGroup="0" name="nonbonded" method="2" cutoff="1.0" useSwitchingFunction="1" switchingDistance="0.8" ewaldTolerance="0.0005" rfDielectric="1.0" dispersionCorrection="0" exceptionsUsePeriodic="1" includeDirectSpace="1" alpha="0" nx="0" ny="0" nz="0" ljAlpha="0" ljnx="0" ljny="0" ljnz="0" recipForceGroup="-1">
+      <GlobalParameters/>
+      <ParticleOffsets/>
+      <ExceptionOffsets/>
+      <Particles>
+        <Particle q="0.10" sig="0.35" eps="0.20"/>
+        <Particle q="0.10" sig="0.25" eps="0.05"/>
+        <Particle q="-0.10" sig="0.35" eps="0.20"/>
+        <Particle q="0.10" sig="0.25" eps="0.05"/>
+        <Particle q="-0.20" sig="0.30" eps="0.15"/>
+      </Particles>
+      <Exceptions>
+        <Exception p1="0" p2="1" q="0" sig="1" eps="0"/>
+        <Exception p1="1" p2="2" q="0" sig="1" eps="0"/>
+        <Exception p1="2" p2="3" q="0" sig="1" eps="0"/>
+        <Exception p1="0" p2="2" q="0" sig="1" eps="0"/>
+        <Exception p1="1" p2="3" q="0" sig="1" eps="0"/>
+        <Exception p1="0" p2="3" q="0.005" sig="0.31" eps="0.08"/>
+      </Exceptions>
+    </Force>
+    <Force type="CMMotionRemover" version="1" forceGroup="0" name="center of mass" frequency="1"/>
+  </Forces>
+</System>

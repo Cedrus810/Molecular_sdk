@@ -1,0 +1,49 @@
+[workspace]
+members = [
+    "crates/mol-core",
+    "crates/mol-io",
+    "crates/mol-model",
+    "crates/mol-convert",
+    "crates/mol-ops",
+    "crates/molecular-sdk",
+    "crates/mol-cli",
+    "tools/h5probe",
+    "xtask",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+description = "Semantics-preserving molecular data infrastructure"
+
+[workspace.dependencies]
+mol-core = { path = "crates/mol-core" }
+mol-io = { path = "crates/mol-io" }
+    mol-model = { path = "crates/mol-model" }
+    mol-convert = { path = "crates/mol-convert" }
+    mol-ops = { path = "crates/mol-ops" }
+molecular-sdk = { path = "crates/molecular-sdk" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+    sha2 = "0.10"
+    toml = "0.8"
+    tar = "0.4"
+    flate2 = "1"
+    roxmltree = "0.20"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

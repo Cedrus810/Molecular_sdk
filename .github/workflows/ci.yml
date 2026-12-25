@@ -1,0 +1,97 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Build default workspace
+        run: cargo build --workspace
+      - name: Test default workspace
+        run: cargo test --workspace
+      - name: Lint default workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run xtask
+        run: cargo xtask
+      - name: Validate engine harness
+        run: cargo xtask validate-engines --output target/engine-validation.json
+
+  no-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify build and tests without Python
+        run: tests/interop/check_no_python.sh
+
+  musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build static CLI
+        run: cargo build --release -p mol-cli --target x86_64-unknown-linux-musl
+      - name: Verify static binary
+        run: |
+          file target/x86_64-unknown-linux-musl/release/mol
+          file target/x86_64-unknown-linux-musl/release/mol | grep -q 'statically linked'
+          ldd target/x86_64-unknown-linux-musl/release/mol || true
+          target/x86_64-unknown-linux-musl/release/mol inspect tests/fixtures/tiny.xyz --xyz-unit angstrom --json
+
+  interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install HDF5 development files
+        run: sudo apt-get update && sudo apt-get install -y libhdf5-dev
+      - name: Check out xdrfile reference
+        uses: actions/checkout@v4
+        with:
+          repository: chemfiles/xdrfile
+          path: target/xdrfile
+      - name: Run XTC interoperability
+        run: tests/interop/check_xtc.sh target/xdrfile
+      - name: Run H5MD interoperability
+        run: tests/interop/check_h5md.sh
+
+  resource:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure streaming resources
+        run: cargo xtask resource --output target/t10-resource.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t10-resource-report
+          path: target/t10-resource.md
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release package
+        run: cargo xtask package --output target/package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: molecular-sdk-package
+          path: target/package/*.tar.gz

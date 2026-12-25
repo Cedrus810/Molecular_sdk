@@ -1,0 +1,8 @@
+pbc = xyz
+coulombtype = cut-off
+vdwtype = cut-off
+rvdw = 1.0
+rcoulomb = 1.0
+vdw-modifier = force-switch
+rvdw-switch = 0.8
+dispcorr = no

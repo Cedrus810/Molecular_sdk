@@ -1,0 +1,23 @@
+[package]
+name = "mol-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+
+[dependencies]
+mol-core.workspace = true
+mol-model.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+hdf5-no-c = "0.1.3"
+ndarray = "0.15"
+roxmltree.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

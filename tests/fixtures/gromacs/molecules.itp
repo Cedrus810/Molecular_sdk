@@ -1,0 +1,34 @@
+[ moleculetype ]
+CHAIN 3
+
+[ atoms ]
+1 CT 1 MOL C1 1 0.10 12.011
+2 HC 1 MOL H1 1 0.10 1.008
+3 CT 1 MOL C2 2 -0.10 12.011
+4 HC 1 MOL H2 2 0.10 1.008
+
+[ bonds ]
+1 2 1 0.109 1000
+2 3 1 0.153 500
+3 4 1 0.109 1000
+
+[ angles ]
+1 2 3 1 109.5 100
+2 3 4 1 109.5 100
+
+[ dihedrals ]
+1 2 3 4 1 180 2 3
+1 2 3 4 1 0 1 1
+
+[ pairs ]
+1 4 1
+
+[ moleculetype ]
+MONO 3
+
+[ atoms ]
+1 OT 1 MOL O1 1 -0.20 15.999
+2 HC 1 MOL H1 2 0.20 1.008
+
+[ constraints ]
+1 2 1 0.096

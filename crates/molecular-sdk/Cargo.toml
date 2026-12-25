@@ -1,0 +1,20 @@
+[package]
+name = "molecular-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+
+[dependencies]
+mol-core.workspace = true
+mol-io.workspace = true
+mol-model.workspace = true
+mol-convert.workspace = true
+mol-ops.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

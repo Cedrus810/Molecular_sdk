@@ -1,0 +1,10 @@
+#define GROMACS_FIXTURE
+#include "forcefield.itp"
+#include "molecules.itp"
+
+[ system ]
+GROMACS M03 fixture
+
+[ molecules ]
+CHAIN 1
+MONO 2

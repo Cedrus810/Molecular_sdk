@@ -1,0 +1,20 @@
+#define SIGMA_CT 0.35
+#ifdef GROMACS_FIXTURE
+[ defaults ]
+1 2 yes 0.5 0.5
+#else
+[ defaults ]
+1 2 no 0.0 0.0
+#endif
+
+[ atomtypes ]
+; name atomic-number mass charge ptype V(sigma) W(epsilon)
+CT 6 12.011 0.0 A SIGMA_CT 0.20
+HC 1 1.008 0.0 A 0.25 0.05
+OT 8 15.999 0.0 A 0.30 0.15
+
+[ nonbond_params ]
+CT OT 1 0.36 0.22
+
+[ pairtypes ]
+CT HC 1 0.31 0.08

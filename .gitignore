@@ -1,0 +1,74 @@
+# Rust build artifacts
+/target/
+
+# Generated test fixtures and binary trajectory outputs
+/tests/fixtures/generated/
+*.h5
+*.h5md
+!tests/fixtures/*.h5
+*.xtc
+!tests/fixtures/*.xtc
+*.trr
+*.dcd
+
+# Local state and AI/agent/draft files
+STATE.md
+state.md
+.compact_summaries/
+.commit_drafts/
+.claude/
+.zcode/
+CLAUDE.md
+**/CLAUDE.md
+*.bak_*
+
+# Caches, virtualenvs, and scratch outputs
+.pytest_cache/
+.hypothesis/
+__pycache__/
+*.pyc
+build/
+runs/
+.venv/
+*.egg-info/
+.cache/
+
+# Experiment, model, log, and temporary artifacts
+*.pjrt
+*.mlir
+*.mlir.first
+*.pt2
+*.model
+*.chk
+*.chk.bak
+*.pb
+*.pbtxt
+*.pkl
+*.npy
+*.npz
+*.tar
+*.tar.gz
+*.cubin
+*.so
+*.err
+*.stderr
+*.stdout
+*.log
+*.out
+*.console
+*.pstats
+*.nsys-rep
+*.sqlite
+*.debug_options
+*.tmp
+*.bak
+*.before*
+*.o[0-9]*
+pids*.txt
+launch.txt
+
+# Editor and OS files
+.DS_Store
+*.swp
+*.swo
+*~
