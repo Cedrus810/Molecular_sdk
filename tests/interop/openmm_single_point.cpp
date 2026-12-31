@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
         VerletIntegrator integrator(0.001);
         Context context(system, integrator, Platform::getPlatformByName("Reference"));
         context.setPositions(positions);
+        context.computeVirtualSites();
         State state = context.getState(State::Energy | State::Forces);
         const std::vector<Vec3> forces = state.getForces();
 
@@ -69,7 +70,11 @@ int main(int argc, char** argv) {
             if (index != 0) {
                 output << ',';
             }
-            output << forces[index][0] << ',' << forces[index][1] << ',' << forces[index][2];
+            if (system.isVirtualSite(static_cast<int>(index))) {
+                output << "0,0,0";
+            } else {
+                output << forces[index][0] << ',' << forces[index][1] << ',' << forces[index][2];
+            }
         }
         output << "]}\n";
         return 0;

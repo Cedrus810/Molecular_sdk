@@ -163,11 +163,15 @@ static uint64_t hash_double(uint64_t hash, double value) {
 static int inspect(const char *path, long selected) {
     hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
     if (file < 0) return 2;
-    hid_t position = H5Gopen2(file, "particles/all/position", H5P_DEFAULT);
+    /* The fixture names its group "all", the SDK writes "system". */
+    int all = H5Lexists(file, "particles/all", H5P_DEFAULT) > 0;
+    hid_t group = H5Gopen2(file, all ? "particles/all" : "particles/system", H5P_DEFAULT);
+    if (group < 0) return 3;
+    hid_t position = H5Gopen2(group, "position", H5P_DEFAULT);
     hid_t step = H5Dopen2(position, "step", H5P_DEFAULT);
     hid_t time = H5Dopen2(position, "time", H5P_DEFAULT);
     hid_t value = H5Dopen2(position, "value", H5P_DEFAULT);
-    hid_t box = H5Gopen2(file, "particles/all/box", H5P_DEFAULT);
+    hid_t box = H5Gopen2(group, "box", H5P_DEFAULT);
     hid_t edges = H5Gopen2(box, "edges", H5P_DEFAULT);
     hid_t box_value = H5Dopen2(edges, "value", H5P_DEFAULT);
     if (position < 0 || step < 0 || time < 0 || value < 0 || box < 0 || edges < 0 || box_value < 0) return 3;
@@ -204,7 +208,7 @@ static int inspect(const char *path, long selected) {
            (unsigned long long)frames, (unsigned long long)natoms, (unsigned long long)hash);
     free(steps); free(times); free(positions); free(boxes);
     H5Dclose(box_value); H5Gclose(edges); H5Gclose(box); H5Dclose(value);
-    H5Dclose(time); H5Dclose(step); H5Gclose(position); H5Fclose(file);
+    H5Dclose(time); H5Dclose(step); H5Gclose(position); H5Gclose(group); H5Fclose(file);
     return 0;
 }
 

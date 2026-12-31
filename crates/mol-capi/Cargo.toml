@@ -1,0 +1,28 @@
+[package]
+name = "mol-capi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "C ABI and DLPack export for Molecular SDK"
+
+[lib]
+name = "molecular_sdk_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+molecular-sdk.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The workspace forbids unsafe code; a C ABI cannot exist without it. Every
+# other lint matches the workspace.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+undocumented_unsafe_blocks = "warn"
