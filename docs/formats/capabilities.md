@@ -28,9 +28,10 @@ An absent adapter is not the same as an unsupported format in the final product.
 | SDF, MOL (V2000, V3000) | Yes | Yes | Yes, per molecule | No | No | No | No | RDKit values and readback; declared subset below |
 | MOL2 | Yes | Yes | Yes, per molecule | No | No | No | No | antechamber files; RDKit, ParmEd, and antechamber readback; declared subset below |
 | OpenMM ForceField XML | Yes | No | No | No | No | No | No | Parameter assignment compared with OpenMM and tleap; declared subset below |
-| AMBER inpcrd | Yes | Yes | No | No | No | No | No | Rust API tests; declared M05 subset below |
+| OpenFF SMIRNOFF (`.offxml`) | Yes | No | No | No | No | No | No | Small-molecule SMARTS parameterization compared with OpenFF Toolkit |
+| AMBER inpcrd | Yes | Yes | No | No | No | No | No | Rust API tests; declared subset below |
 
-## P2 domain model
+## Simulation domain model (`mol-model`)
 
 The `mol-model` crate is a domain IR rather than a file-format adapter.
 
@@ -57,7 +58,7 @@ The `mol-model` crate is a domain IR rather than a file-format adapter.
 See [`reports/v0.1/p2-model.md`](../reports/v0.1/p2-model.md) for formulas,
 test evidence, and limitations.
 
-## P3 selection, editing, geometry, and native interfaces
+## Selection, editing, geometry, and native interfaces (`mol-ops`, `mol-capi`)
 
 - `mol-ops::Selection` (vocabulary v2) tests `name`, `element`, `resname`, `chain`,
   `resid`, `index`, and `serial`, and the classes `all`, `none`, `protein`,
@@ -85,7 +86,7 @@ test evidence, and limitations.
   [011](../decisions/011-native-interface.md), and the reports
   [editing](../reports/v0.1/editing.md) and [native](../reports/v0.1/native.md).
 
-## P2 conversion planner
+## Conversion planner (`mol-convert`)
 
 - `mol-convert::ConversionPlanner` assesses GROMACS, OpenMM System XML, and
   AMBER prmtop/inpcrd targets without reading or writing files.
@@ -105,7 +106,7 @@ test evidence, and limitations.
 - See [`reports/v0.1/conversion-planner.md`](../reports/v0.1/conversion-planner.md)
   and [`decisions/005-conversion-planner.md`](../decisions/005-conversion-planner.md).
 
-## M07 independent engine validation
+## Independent engine validation (`xtask`)
 
 - `cargo xtask validate-engines` computes SDK reference energies/forces for
   fixed AMBER, GROMACS, and OpenMM fixtures and compares them with native tools
