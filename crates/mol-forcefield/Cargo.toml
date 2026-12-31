@@ -1,0 +1,15 @@
+[package]
+name = "mol-forcefield"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Force-field libraries and parameter assignment from residue templates"
+
+[dependencies]
+mol-core.workspace = true
+mol-model.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
