@@ -1,0 +1,35 @@
+<?xml version="1.0" ?>
+<System openmmVersion="8.5.2" type="System" version="1">
+	<PeriodicBoxVectors>
+		<A x="2" y="0" z="0"/>
+		<B x="0" y="2" z="0"/>
+		<C x="0" y="0" z="2"/>
+	</PeriodicBoxVectors>
+	<Particles>
+		<Particle mass="12"/>
+		<Particle mass="12"/>
+		<Particle mass="12"/>
+		<Particle mass="0">
+			<LocalCoordinatesSite p1="0" p2="1" pos1="-.03" pos2="0" pos3="0" wo1="1" wo2="0" wx1="-1" wx2="1" wy1="-1" wy2="1"/>
+		</Particle>
+		<Particle mass="0">
+			<LocalCoordinatesSite p1="0" p2="1" p3="2" pos1="-.03" pos2="0" pos3=".04" wo1="1" wo2="0" wo3="0" wx1="-1" wx2=".5" wx3=".5" wy1="-1" wy2="1" wy3="0"/>
+		</Particle>
+	</Particles>
+	<Constraints/>
+	<Forces>
+		<Force alpha="0" cutoff="1" dispersionCorrection="1" ewaldTolerance=".0005" exceptionsUsePeriodic="0" forceGroup="0" includeDirectSpace="1" ljAlpha="0" ljnx="0" ljny="0" ljnz="0" method="0" name="NonbondedForce" nx="0" ny="0" nz="0" recipForceGroup="-1" rfDielectric="78.3" switchingDistance="-1" type="NonbondedForce" useSwitchingFunction="0" version="4">
+			<GlobalParameters/>
+			<ParticleOffsets/>
+			<ExceptionOffsets/>
+			<Particles>
+				<Particle eps=".1" q=".1" sig=".3"/>
+				<Particle eps=".1" q=".2" sig=".3"/>
+				<Particle eps="0" q="-.1" sig=".3"/>
+				<Particle eps="0" q="-.1" sig=".3"/>
+				<Particle eps="0" q="-.1" sig=".3"/>
+			</Particles>
+			<Exceptions/>
+		</Force>
+	</Forces>
+</System>

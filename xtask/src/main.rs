@@ -1,4 +1,6 @@
 mod fixtures;
+mod fuzz;
+mod native;
 mod package;
 mod resource;
 mod validation;
@@ -62,8 +64,11 @@ fn run() -> io::Result<()> {
             }
             validation::run(&root, output.as_deref(), require_all)
         }
+        "validate-native" => native::run(&root),
+        "fuzz" => fuzz::run(&root, &fuzz::Options::parse(&root, args)?),
+        "fuzz-worker" => fuzz::worker(&root, &args.collect::<Vec<_>>()),
         "help" | "-h" | "--help" => {
-            println!("Molecular SDK xtask\n\ncommands:\n  verify-fixtures\n  resource [--output PATH]\n  package [--output DIR]\n  validate-engines [--output PATH] [--require-all]");
+            println!("Molecular SDK xtask\n\ncommands:\n  verify-fixtures\n  resource [--output PATH]\n  package [--output DIR]\n  validate-engines [--output PATH] [--require-all]\n  validate-native\n  fuzz [--seconds N] [--jobs N] [--seed N] [--first CASE] [--save DIR]");
             Ok(())
         }
         other => Err(io::Error::new(

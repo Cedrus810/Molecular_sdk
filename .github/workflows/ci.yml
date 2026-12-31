@@ -3,6 +3,8 @@ name: ci
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "0 3 * * 0"
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,6 +28,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run xtask
         run: cargo xtask
+      - name: Validate C and C++ interfaces
+        run: cargo xtask validate-native
       - name: Validate engine harness
         run: cargo xtask validate-engines --output target/engine-validation.json
 
@@ -36,6 +40,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify build and tests without Python
         run: tests/interop/check_no_python.sh
+
+  fuzz:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Read damaged files
+        run: cargo run --profile fuzz -p xtask -- fuzz --seconds 1800 --seed ${{ github.run_number }}
+      - name: Keep the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz
+          path: target/fuzz
 
   musl:
     runs-on: ubuntu-latest

@@ -1,0 +1,2528 @@
+{
+ "rdkit": "2025.09.6",
+ "molecules": [
+  {
+   "name": "caffeine",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.0976,
+      -1.0528,
+      0.3529
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.1244,
+      0.0175,
+      0.2647
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.3955,
+      1.3321,
+      0.335
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.217,
+      2.0046,
+      0.2106
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.2277,
+      1.09,
+      0.0641
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.8025,
+      -0.1753,
+      0.0982
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.0253,
+      -1.2801,
+      -0.0339
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.4714,
+      -2.4339,
+      -0.0061
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.3471,
+      -1.0511,
+      -0.1884
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.2118,
+      -2.2149,
+      -0.3267
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.8771,
+      0.1869,
+      -0.2179
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.1228,
+      0.2992,
+      -0.3664
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.0997,
+      1.2723,
+      -0.0924
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.6301,
+      2.6119,
+      -0.119
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.7669,
+      -1.9594,
+      -0.1893
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.4295,
+      -1.228,
+      1.3913
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      4.0301,
+      -0.7085,
+      -0.1848
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.3799,
+      1.7598,
+      0.4671
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.1099,
+      -1.8865,
+      -0.8583
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.6502,
+      -2.996,
+      -0.877
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.5116,
+      -2.5271,
+      0.6924
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.0813,
+      3.2792,
+      0.5922
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.7008,
+      2.6251,
+      0.157
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.5747,
+      3.0348,
+      -1.1653
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "SINGLE"
+    ],
+    [
+     2,
+     3,
+     "DOUBLE"
+    ],
+    [
+     3,
+     4,
+     "SINGLE"
+    ],
+    [
+     4,
+     5,
+     "DOUBLE"
+    ],
+    [
+     5,
+     6,
+     "SINGLE"
+    ],
+    [
+     6,
+     7,
+     "DOUBLE"
+    ],
+    [
+     6,
+     8,
+     "SINGLE"
+    ],
+    [
+     8,
+     9,
+     "SINGLE"
+    ],
+    [
+     8,
+     10,
+     "SINGLE"
+    ],
+    [
+     10,
+     11,
+     "DOUBLE"
+    ],
+    [
+     10,
+     12,
+     "SINGLE"
+    ],
+    [
+     12,
+     13,
+     "SINGLE"
+    ],
+    [
+     5,
+     1,
+     "SINGLE"
+    ],
+    [
+     12,
+     4,
+     "SINGLE"
+    ],
+    [
+     0,
+     14,
+     "SINGLE"
+    ],
+    [
+     0,
+     15,
+     "SINGLE"
+    ],
+    [
+     0,
+     16,
+     "SINGLE"
+    ],
+    [
+     2,
+     17,
+     "SINGLE"
+    ],
+    [
+     9,
+     18,
+     "SINGLE"
+    ],
+    [
+     9,
+     19,
+     "SINGLE"
+    ],
+    [
+     9,
+     20,
+     "SINGLE"
+    ],
+    [
+     13,
+     21,
+     "SINGLE"
+    ],
+    [
+     13,
+     22,
+     "SINGLE"
+    ],
+    [
+     13,
+     23,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "Cn1cnc2c1c(=O)n(C)c(=O)n2C",
+    "Index": "0",
+    "Note": "first line\nsecond line"
+   }
+  },
+  {
+   "name": "alanine zwitterion",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.998,
+      -0.7941,
+      -0.4334
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.1151,
+      0.2502,
+      -0.3421
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.2933,
+      -0.35,
+      0.2576
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.3801,
+      1.4111,
+      0.4062
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.1913,
+      2.5233,
+      0.3598
+     ]
+    },
+    {
+     "element": "O",
+     "charge": -1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.5274,
+      1.2824,
+      1.2007
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.5446,
+      -1.7886,
+      -0.6276
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.4903,
+      -0.8531,
+      0.5559
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.7163,
+      -0.5482,
+      -1.2231
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.3974,
+      0.4859,
+      -1.4004
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.9442,
+      0.3177,
+      0.6783
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.9464,
+      -0.998,
+      1.0113
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.7689,
+      -0.9386,
+      -0.4431
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "SINGLE"
+    ],
+    [
+     1,
+     3,
+     "SINGLE"
+    ],
+    [
+     3,
+     4,
+     "DOUBLE"
+    ],
+    [
+     3,
+     5,
+     "SINGLE"
+    ],
+    [
+     0,
+     6,
+     "SINGLE"
+    ],
+    [
+     0,
+     7,
+     "SINGLE"
+    ],
+    [
+     0,
+     8,
+     "SINGLE"
+    ],
+    [
+     1,
+     9,
+     "SINGLE"
+    ],
+    [
+     2,
+     10,
+     "SINGLE"
+    ],
+    [
+     2,
+     11,
+     "SINGLE"
+    ],
+    [
+     2,
+     12,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "C[C@H]([NH3+])C(=O)[O-]",
+    "Index": "1"
+   }
+  },
+  {
+   "name": "nitrobenzene",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.2772,
+      -1.2011,
+      -0.1215
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.1141,
+      -1.2492,
+      -0.1175
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.8791,
+      -0.0941,
+      0.0024
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.2871,
+      1.1561,
+      0.1233
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.092,
+      1.1965,
+      0.1187
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.8417,
+      0.0467,
+      -0.0006
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.2491,
+      0.1719,
+      0.0031
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.8636,
+      1.2308,
+      0.1048
+     ]
+    },
+    {
+     "element": "O",
+     "charge": -1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.9913,
+      -0.989,
+      -0.1173
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.8834,
+      -2.0711,
+      -0.212
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.5865,
+      -2.2192,
+      -0.2113
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.9684,
+      -0.1863,
+      -0.0
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.9143,
+      2.0156,
+      0.2129
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.5512,
+      2.1924,
+      0.2151
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "DOUBLE"
+    ],
+    [
+     1,
+     2,
+     "SINGLE"
+    ],
+    [
+     2,
+     3,
+     "DOUBLE"
+    ],
+    [
+     3,
+     4,
+     "SINGLE"
+    ],
+    [
+     4,
+     5,
+     "DOUBLE"
+    ],
+    [
+     5,
+     6,
+     "SINGLE"
+    ],
+    [
+     6,
+     7,
+     "DOUBLE"
+    ],
+    [
+     6,
+     8,
+     "SINGLE"
+    ],
+    [
+     5,
+     0,
+     "SINGLE"
+    ],
+    [
+     0,
+     9,
+     "SINGLE"
+    ],
+    [
+     1,
+     10,
+     "SINGLE"
+    ],
+    [
+     2,
+     11,
+     "SINGLE"
+    ],
+    [
+     3,
+     12,
+     "SINGLE"
+    ],
+    [
+     4,
+     13,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "c1ccccc1[N+](=O)[O-]",
+    "Index": "2"
+   }
+  },
+  {
+   "name": "deuterated methanol",
+   "atoms": [
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 2,
+     "radical": 0,
+     "xyz": [
+      -0.9532,
+      -0.2674,
+      0.9124
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.3747,
+      0.0056,
+      -0.0035
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 2,
+     "radical": 0,
+     "xyz": [
+      -0.9043,
+      -0.4098,
+      -0.8981
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 2,
+     "radical": 0,
+     "xyz": [
+      -0.2849,
+      1.1179,
+      -0.0884
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.8932,
+      -0.5458,
+      0.1162
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.6239,
+      0.0995,
+      -0.0386
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "SINGLE"
+    ],
+    [
+     1,
+     3,
+     "SINGLE"
+    ],
+    [
+     1,
+     4,
+     "SINGLE"
+    ],
+    [
+     4,
+     5,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "[2H]C([2H])([2H])O",
+    "Index": "3"
+   }
+  },
+  {
+   "name": "tempo",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.5628,
+      -1.4681,
+      -0.482
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.1212,
+      -0.3109,
+      0.4056
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.9561,
+      -0.4397,
+      1.6902
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.5003,
+      1.0078,
+      -0.1889
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.495,
+      1.6147,
+      -1.0981
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.924,
+      1.2689,
+      -0.863
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.235,
+      0.0986,
+      -0.0288
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.8021,
+      -1.0674,
+      -0.8453
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.3844,
+      0.4501,
+      0.925
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.2305,
+      -0.4248,
+      0.8139
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 1,
+     "xyz": [
+      0.5047,
+      -1.7031,
+      1.1284
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.7509,
+      -1.149,
+      -1.5178
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.5199,
+      -1.9284,
+      -0.1323
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.8116,
+      -2.2911,
+      -0.3959
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.0293,
+      -0.418,
+      1.3992
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.7179,
+      0.4221,
+      2.356
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.7311,
+      -1.3977,
+      2.1985
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.4691,
+      0.823,
+      -0.7306
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.7977,
+      1.7276,
+      0.6256
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.83,
+      1.4202,
+      -2.1588
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.6184,
+      2.7306,
+      -1.0135
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.381,
+      1.0782,
+      -1.8818
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.5116,
+      2.174,
+      -0.5306
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.0947,
+      -1.4507,
+      -1.5872
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.2182,
+      -1.8111,
+      -0.1586
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.6753,
+      -0.6288,
+      -1.3921
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.533,
+      -0.3718,
+      1.6488
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.3123,
+      0.6387,
+      0.3637
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.1043,
+      1.4061,
+      1.4501
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "SINGLE"
+    ],
+    [
+     1,
+     3,
+     "SINGLE"
+    ],
+    [
+     3,
+     4,
+     "SINGLE"
+    ],
+    [
+     4,
+     5,
+     "SINGLE"
+    ],
+    [
+     5,
+     6,
+     "SINGLE"
+    ],
+    [
+     6,
+     7,
+     "SINGLE"
+    ],
+    [
+     6,
+     8,
+     "SINGLE"
+    ],
+    [
+     6,
+     9,
+     "SINGLE"
+    ],
+    [
+     9,
+     10,
+     "SINGLE"
+    ],
+    [
+     9,
+     1,
+     "SINGLE"
+    ],
+    [
+     0,
+     11,
+     "SINGLE"
+    ],
+    [
+     0,
+     12,
+     "SINGLE"
+    ],
+    [
+     0,
+     13,
+     "SINGLE"
+    ],
+    [
+     2,
+     14,
+     "SINGLE"
+    ],
+    [
+     2,
+     15,
+     "SINGLE"
+    ],
+    [
+     2,
+     16,
+     "SINGLE"
+    ],
+    [
+     3,
+     17,
+     "SINGLE"
+    ],
+    [
+     3,
+     18,
+     "SINGLE"
+    ],
+    [
+     4,
+     19,
+     "SINGLE"
+    ],
+    [
+     4,
+     20,
+     "SINGLE"
+    ],
+    [
+     5,
+     21,
+     "SINGLE"
+    ],
+    [
+     5,
+     22,
+     "SINGLE"
+    ],
+    [
+     7,
+     23,
+     "SINGLE"
+    ],
+    [
+     7,
+     24,
+     "SINGLE"
+    ],
+    [
+     7,
+     25,
+     "SINGLE"
+    ],
+    [
+     8,
+     26,
+     "SINGLE"
+    ],
+    [
+     8,
+     27,
+     "SINGLE"
+    ],
+    [
+     8,
+     28,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "CC1(C)CCCC(C)(C)N1[O]",
+    "Index": "4"
+   }
+  },
+  {
+   "name": "acetonitrile",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.4802,
+      0.0174,
+      0.0034
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.9699,
+      -0.0076,
+      -0.0117
+     ]
+    },
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.1229,
+      -0.0452,
+      -0.0318
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.8438,
+      0.9948,
+      -0.4092
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.8655,
+      -0.1431,
+      1.0464
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.9033,
+      -0.8164,
+      -0.5971
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "TRIPLE"
+    ],
+    [
+     0,
+     3,
+     "SINGLE"
+    ],
+    [
+     0,
+     4,
+     "SINGLE"
+    ],
+    [
+     0,
+     5,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "CC#N",
+    "Index": "5"
+   }
+  },
+  {
+   "name": "bromochlorofluoroiodomethane",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.0533,
+      0.0466,
+      0.0548
+     ]
+    },
+    {
+     "element": "F",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.1579,
+      0.19,
+      1.4297
+     ]
+    },
+    {
+     "element": "Cl",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.5029,
+      1.5948,
+      -0.6651
+     ]
+    },
+    {
+     "element": "Br",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.2581,
+      -1.3743,
+      -0.4602
+     ]
+    },
+    {
+     "element": "I",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.9723,
+      -0.4571,
+      -0.3593
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     0,
+     2,
+     "SINGLE"
+    ],
+    [
+     0,
+     3,
+     "SINGLE"
+    ],
+    [
+     0,
+     4,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "[C@](F)(Cl)(Br)I",
+    "Index": "6"
+   }
+  },
+  {
+   "name": "E-stilbene",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.9022,
+      -0.4692,
+      -0.9031
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      4.2385,
+      -0.4186,
+      -0.5686
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      4.6546,
+      0.0216,
+      0.6693
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.684,
+      0.4115,
+      1.5661
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.3485,
+      0.3577,
+      1.2232
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.8988,
+      -0.0779,
+      -0.0074
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.5021,
+      -0.1406,
+      -0.3832
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.5039,
+      0.2063,
+      0.3934
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.9055,
+      0.1391,
+      0.0049
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.9093,
+      0.5298,
+      0.899
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -4.2452,
+      0.4797,
+      0.566
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -4.6577,
+      0.0423,
+      -0.6639
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.6836,
+      -0.3472,
+      -1.5591
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.3417,
+      -0.2968,
+      -1.2243
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.6537,
+      -0.8266,
+      -1.8947
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      4.9855,
+      -0.731,
+      -1.2918
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      5.7129,
+      0.0387,
+      0.8729
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.9982,
+      0.7659,
+      2.5595
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.6465,
+      0.6788,
+      1.9762
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.2728,
+      -0.4998,
+      -1.3766
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.279,
+      0.5658,
+      1.3872
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.6605,
+      0.8895,
+      1.8967
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -4.9857,
+      0.7882,
+      1.2795
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -5.703,
+      0.0091,
+      -0.9084
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.9768,
+      -0.6999,
+      -2.5449
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.6464,
+      -0.614,
+      -1.9677
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "DOUBLE"
+    ],
+    [
+     1,
+     2,
+     "SINGLE"
+    ],
+    [
+     2,
+     3,
+     "DOUBLE"
+    ],
+    [
+     3,
+     4,
+     "SINGLE"
+    ],
+    [
+     4,
+     5,
+     "DOUBLE"
+    ],
+    [
+     5,
+     6,
+     "SINGLE"
+    ],
+    [
+     6,
+     7,
+     "DOUBLE"
+    ],
+    [
+     7,
+     8,
+     "SINGLE"
+    ],
+    [
+     8,
+     9,
+     "DOUBLE"
+    ],
+    [
+     9,
+     10,
+     "SINGLE"
+    ],
+    [
+     10,
+     11,
+     "DOUBLE"
+    ],
+    [
+     11,
+     12,
+     "SINGLE"
+    ],
+    [
+     12,
+     13,
+     "DOUBLE"
+    ],
+    [
+     5,
+     0,
+     "SINGLE"
+    ],
+    [
+     13,
+     8,
+     "SINGLE"
+    ],
+    [
+     0,
+     14,
+     "SINGLE"
+    ],
+    [
+     1,
+     15,
+     "SINGLE"
+    ],
+    [
+     2,
+     16,
+     "SINGLE"
+    ],
+    [
+     3,
+     17,
+     "SINGLE"
+    ],
+    [
+     4,
+     18,
+     "SINGLE"
+    ],
+    [
+     6,
+     19,
+     "SINGLE"
+    ],
+    [
+     7,
+     20,
+     "SINGLE"
+    ],
+    [
+     9,
+     21,
+     "SINGLE"
+    ],
+    [
+     10,
+     22,
+     "SINGLE"
+    ],
+    [
+     11,
+     23,
+     "SINGLE"
+    ],
+    [
+     12,
+     24,
+     "SINGLE"
+    ],
+    [
+     13,
+     25,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "c1ccccc1/C=C/c1ccccc1",
+    "Index": "7"
+   }
+  },
+  {
+   "name": "sodium acetate",
+   "atoms": [
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.6769,
+      -0.0498,
+      -0.0091
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.8059,
+      -0.0312,
+      -0.0011
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.46,
+      -1.0796,
+      0.0688
+     ]
+    },
+    {
+     "element": "O",
+     "charge": -1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.4769,
+      1.1802,
+      -0.0729
+     ]
+    },
+    {
+     "element": "Na",
+     "charge": 1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.9801,
+      0.7023,
+      -0.7606
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.9943,
+      0.3209,
+      0.9859
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.0915,
+      -1.0427,
+      -0.211
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "DOUBLE"
+    ],
+    [
+     1,
+     3,
+     "SINGLE"
+    ],
+    [
+     0,
+     5,
+     "SINGLE"
+    ],
+    [
+     0,
+     6,
+     "SINGLE"
+    ],
+    [
+     0,
+     7,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "CC(=O)[O-].[Na+]",
+    "Index": "8"
+   }
+  },
+  {
+   "name": "sulfonamide phosphate",
+   "atoms": [
+    {
+     "element": "N",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.384,
+      1.605,
+      0.2425
+     ]
+    },
+    {
+     "element": "S",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -2.8953,
+      0.18,
+      -0.6148
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.1409,
+      0.4382,
+      -2.0892
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.7424,
+      -0.9972,
+      -0.1947
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.2387,
+      -0.2239,
+      -0.3415
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.9235,
+      -1.0594,
+      0.7106
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.4042,
+      -1.3825,
+      0.9289
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.3993,
+      -0.8666,
+      0.0933
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.714,
+      -1.2319,
+      0.3693
+     ]
+    },
+    {
+     "element": "P",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      3.7713,
+      0.0221,
+      0.8653
+     ]
+    },
+    {
+     "element": "O",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      5.0666,
+      -0.5237,
+      1.405
+     ]
+    },
+    {
+     "element": "O",
+     "charge": -1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      4.0207,
+      1.0224,
+      -0.4799
+     ]
+    },
+    {
+     "element": "O",
+     "charge": -1,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      2.9531,
+      0.9376,
+      2.0344
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.0699,
+      -0.0273,
+      -0.9616
+     ]
+    },
+    {
+     "element": "C",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.2572,
+      0.2967,
+      -1.1811
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.0314,
+      2.4516,
+      -0.2543
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -3.1187,
+      1.5597,
+      1.2495
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -1.679,
+      -1.4752,
+      1.3768
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      0.6643,
+      -2.0427,
+      1.7585
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      1.8742,
+      0.355,
+      -1.5912
+     ]
+    },
+    {
+     "element": "H",
+     "charge": 0,
+     "isotope": 0,
+     "radical": 0,
+     "xyz": [
+      -0.5264,
+      0.9622,
+      -2.0164
+     ]
+    }
+   ],
+   "bonds": [
+    [
+     0,
+     1,
+     "SINGLE"
+    ],
+    [
+     1,
+     2,
+     "DOUBLE"
+    ],
+    [
+     1,
+     3,
+     "DOUBLE"
+    ],
+    [
+     1,
+     4,
+     "SINGLE"
+    ],
+    [
+     4,
+     5,
+     "DOUBLE"
+    ],
+    [
+     5,
+     6,
+     "SINGLE"
+    ],
+    [
+     6,
+     7,
+     "DOUBLE"
+    ],
+    [
+     7,
+     8,
+     "SINGLE"
+    ],
+    [
+     8,
+     9,
+     "SINGLE"
+    ],
+    [
+     9,
+     10,
+     "DOUBLE"
+    ],
+    [
+     9,
+     11,
+     "SINGLE"
+    ],
+    [
+     9,
+     12,
+     "SINGLE"
+    ],
+    [
+     7,
+     13,
+     "SINGLE"
+    ],
+    [
+     13,
+     14,
+     "DOUBLE"
+    ],
+    [
+     14,
+     4,
+     "SINGLE"
+    ],
+    [
+     0,
+     15,
+     "SINGLE"
+    ],
+    [
+     0,
+     16,
+     "SINGLE"
+    ],
+    [
+     5,
+     17,
+     "SINGLE"
+    ],
+    [
+     6,
+     18,
+     "SINGLE"
+    ],
+    [
+     13,
+     19,
+     "SINGLE"
+    ],
+    [
+     14,
+     20,
+     "SINGLE"
+    ]
+   ],
+   "props": {
+    "SMILES": "NS(=O)(=O)c1ccc(OP(=O)([O-])[O-])cc1",
+    "Index": "9"
+   }
+  }
+ ]
+}

@@ -14,6 +14,8 @@
 # Local state and AI/agent/draft files
 STATE.md
 state.md
+TODO.md
+experiments/
 .compact_summaries/
 .commit_drafts/
 .claude/

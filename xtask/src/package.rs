@@ -10,11 +10,13 @@ use tar::Builder;
 
 pub fn run(root: &Path, output: Option<&Path>) -> io::Result<()> {
     let status = Command::new("cargo")
-        .args(["build", "--release", "-p", "mol-cli"])
+        .args(["build", "--release", "-p", "mol-cli", "-p", "mol-capi"])
         .current_dir(root)
         .status()?;
     if !status.success() {
-        return Err(io::Error::other("failed to build release mol-cli"));
+        return Err(io::Error::other(
+            "failed to build the release CLI and C library",
+        ));
     }
     let target = host_triple()?;
     let output = output
@@ -36,6 +38,25 @@ pub fn run(root: &Path, output: Option<&Path>) -> io::Result<()> {
     copy_file(
         &root.join("target/release/mol"),
         &package_dir.join("bin/mol"),
+    )?;
+    // The library file name depends on the platform.
+    for name in [
+        "libmolecular_sdk_c.so",
+        "libmolecular_sdk_c.dylib",
+        "molecular_sdk_c.dll",
+    ] {
+        let library = root.join("target/release").join(name);
+        if library.is_file() {
+            copy_file(&library, &package_dir.join("lib").join(name))?;
+        }
+    }
+    copy_file(
+        &root.join("bindings/c/molecular_sdk.h"),
+        &package_dir.join("include/molecular_sdk.h"),
+    )?;
+    copy_file(
+        &root.join("bindings/cpp/molecular_sdk.hpp"),
+        &package_dir.join("include/molecular_sdk.hpp"),
     )?;
     for name in ["README.md", "CHANGELOG.md", "LICENSE", "molecular_sdk.md"] {
         copy_file(&root.join(name), &package_dir.join(name))?;

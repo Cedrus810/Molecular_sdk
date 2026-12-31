@@ -3,10 +3,13 @@ members = [
     "crates/mol-core",
     "crates/mol-io",
     "crates/mol-model",
+    "crates/mol-forcefield",
     "crates/mol-convert",
     "crates/mol-ops",
     "crates/molecular-sdk",
     "crates/mol-cli",
+    "crates/mol-capi",
+    "benches",
     "tools/h5probe",
     "xtask",
 ]
@@ -24,6 +27,7 @@ mol-core = { path = "crates/mol-core" }
 mol-io = { path = "crates/mol-io" }
     mol-model = { path = "crates/mol-model" }
     mol-convert = { path = "crates/mol-convert" }
+    mol-forcefield = { path = "crates/mol-forcefield" }
     mol-ops = { path = "crates/mol-ops" }
 molecular-sdk = { path = "crates/molecular-sdk" }
 thiserror = "2"
@@ -47,3 +51,17 @@ expect_used = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# For `cargo xtask fuzz`: fast enough for millions of cases, with the checks that
+# turn wrong arithmetic into failures.
+[profile.fuzz]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug-assertions = true
+overflow-checks = true
+
+# The HDF5 reader wraps on damaged files in ordinary builds; test what users run.
+[profile.fuzz.package.hdf5-no-c]
+debug-assertions = false
+overflow-checks = false

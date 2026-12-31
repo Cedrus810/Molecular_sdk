@@ -1,0 +1,9 @@
+source leaprc.protein.ff19SB
+source leaprc.water.opc
+m = loadpdb ubq.pdb
+solvateBox m OPCBOX 12.0
+addIonsRand m Na+ 23 Cl- 23
+charge m
+check m
+saveamberparm m sys.prmtop sys.inpcrd
+quit

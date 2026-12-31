@@ -536,6 +536,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mol-benches"
+version = "0.1.0"
+dependencies = [
+ "molecular-sdk",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "mol-capi"
+version = "0.1.0"
+dependencies = [
+ "molecular-sdk",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "mol-cli"
 version = "0.1.0"
 dependencies = [
@@ -566,12 +584,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mol-forcefield"
+version = "0.1.0"
+dependencies = [
+ "mol-core",
+ "mol-model",
+ "serde",
+]
+
+[[package]]
 name = "mol-io"
 version = "0.1.0"
 dependencies = [
  "hdf5-no-c",
  "mol-core",
+ "mol-forcefield",
  "mol-model",
+ "mol-ops",
  "ndarray",
  "roxmltree",
  "serde",
@@ -604,6 +633,7 @@ version = "0.1.0"
 dependencies = [
  "mol-convert",
  "mol-core",
+ "mol-forcefield",
  "mol-io",
  "mol-model",
  "mol-ops",
