@@ -4,7 +4,8 @@ use std::path::Path;
 
 use mol_core::{Diagnostic, DiagnosticCode, Length, MolError, MolResult};
 use mol_model::{
-    BoundaryCondition, ForceSwitch, LongRangeElectrostatics, PotentialSwitch, SimulationSettings,
+    BoundaryCondition, ForceSwitch, LongRangeElectrostatics, PmeSettings, PotentialSwitch,
+    SimulationSettings,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +25,25 @@ impl GromacsMdp {
             ))
         })?;
         Self::parse(&text, path)
+    }
+
+    /// Macros of the `define` entry, such as `-DPOSRES`, with their values.
+    pub fn defines(&self) -> MolResult<Vec<(String, String)>> {
+        self.values
+            .get("define")
+            .into_iter()
+            .flat_map(|value| value.split_whitespace())
+            .map(|option| {
+                let definition = option.strip_prefix("-D").filter(|text| !text.is_empty());
+                let definition = definition.ok_or_else(|| {
+                    MolError::invalid(format!(
+                        "MDP define takes options such as -DPOSRES, not {option}"
+                    ))
+                })?;
+                let (name, value) = definition.split_once('=').unwrap_or((definition, ""));
+                Ok((name.to_owned(), value.to_owned()))
+            })
+            .collect()
     }
 
     fn parse(text: &str, path: &Path) -> MolResult<Self> {
@@ -110,6 +130,60 @@ impl GromacsMdp {
             (Some(value), None) | (None, Some(value)) => Some(value),
             (None, None) => None,
         };
+        let pme = if long_range_electrostatics == LongRangeElectrostatics::Pme {
+            let beta_per_nm =
+                match parse_optional_f64(values.get("ewald-rtol"), "ewald-rtol", path)? {
+                    Some(relative_tolerance) => {
+                        let cutoff = cutoff.ok_or_else(|| {
+                            MolError::invalid("GROMACS ewald-rtol requires rcoulomb or rvdw")
+                        })?;
+                        Some(PmeSettings::beta_from_ewald_rtol(
+                            relative_tolerance,
+                            cutoff.as_nm(),
+                        )?)
+                    }
+                    None => None,
+                };
+            let nx = parse_optional_pme_dimension(values.get("fourier-nx"), "fourier-nx", path)?;
+            let ny = parse_optional_pme_dimension(values.get("fourier-ny"), "fourier-ny", path)?;
+            let nz = parse_optional_pme_dimension(values.get("fourier-nz"), "fourier-nz", path)?;
+            let fourier_spacing_nm =
+                parse_optional_f64(values.get("fourierspacing"), "fourierspacing", path)?;
+            if fourier_spacing_nm.is_some_and(|spacing| spacing <= 0.0) {
+                return Err(mdp_error(
+                    path,
+                    1,
+                    "fourierspacing must be positive and finite",
+                ));
+            }
+            let interpolation_order =
+                parse_optional_pme_dimension(values.get("pme-order"), "pme-order", path)?;
+            (beta_per_nm.is_some()
+                || nx.is_some()
+                || ny.is_some()
+                || nz.is_some()
+                || fourier_spacing_nm.is_some()
+                || interpolation_order.is_some())
+            .then_some(PmeSettings {
+                beta_per_nm,
+                nx,
+                ny,
+                nz,
+                fourier_spacing_nm,
+                interpolation_order,
+            })
+        } else {
+            if values
+                .keys()
+                .any(|key| key.starts_with("fourier-") || key == "pme-order" || key == "ewald-rtol")
+            {
+                warnings.push(
+                    "PME parameters are set but coulombtype is not PME; they were ignored"
+                        .to_owned(),
+                );
+            }
+            None
+        };
         let (force_switch, lj_potential_switch) = match values
             .get("vdw-modifier")
             .map(|value| value.to_ascii_lowercase())
@@ -182,20 +256,12 @@ impl GromacsMdp {
         {
             warnings.push("non-cut-off vdwtype is not represented by the current IR".to_owned());
         }
-        if values
-            .get("constraints")
-            .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
-        {
-            warnings.push(
-                "constraint algorithm settings are not represented by the current IR".to_owned(),
-            );
-        }
-
         Ok(Self {
             settings: SimulationSettings {
                 boundary,
                 long_range_electrostatics,
                 cutoff,
+                pme,
                 force_switch,
                 lj_potential_switch,
                 coulomb_potential_switch,
@@ -274,6 +340,43 @@ fn parse_optional_dielectric(
             path,
             1,
             format!("{field} must be nonnegative and finite; zero means infinity"),
+        ));
+    }
+    Ok(Some(parsed))
+}
+
+fn parse_optional_f64(value: Option<&String>, field: &str, path: &Path) -> MolResult<Option<f64>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let parsed = value
+        .parse::<f64>()
+        .map_err(|_| mdp_error(path, 1, format!("invalid {field} value {value}")))?;
+    if !parsed.is_finite() {
+        return Err(mdp_error(path, 1, format!("{field} must be finite")));
+    }
+    Ok(Some(parsed))
+}
+
+fn parse_optional_pme_dimension(
+    value: Option<&String>,
+    field: &str,
+    path: &Path,
+) -> MolResult<Option<u32>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let parsed = value
+        .parse::<u32>()
+        .map_err(|_| mdp_error(path, 1, format!("invalid {field} value {value}")))?;
+    if parsed == 0 {
+        return Ok(None);
+    }
+    if parsed > i32::MAX as u32 {
+        return Err(mdp_error(
+            path,
+            1,
+            format!("{field} is too large for an OpenMM integer"),
         ));
     }
     Ok(Some(parsed))

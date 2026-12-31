@@ -31,6 +31,16 @@ pub struct WriteSummary {
     pub particles: usize,
 }
 
+/// mmCIF label identifiers, kept separately from author identifiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalParticleIds {
+    pub atom_id: String,
+    pub asym_id: String,
+    /// `None` for non-polymer entities whose `label_seq_id` is not applicable.
+    pub seq_id: Option<i32>,
+    pub entity_id: String,
+}
+
 /// Format-level particle identity retained by structured text adapters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticleMetadata {
@@ -42,6 +52,7 @@ pub struct ParticleMetadata {
     pub chain_id: Option<String>,
     pub source_number: Option<u32>,
     pub formal_charge: Option<f64>,
+    pub canonical: Option<CanonicalParticleIds>,
 }
 
 impl ParticleMetadata {
@@ -55,6 +66,7 @@ impl ParticleMetadata {
             chain_id: None,
             source_number: None,
             formal_charge: None,
+            canonical: None,
         }
     }
 }
@@ -72,9 +84,63 @@ pub struct StructureMetadata {
     pub bonds: Vec<MetadataBond>,
 }
 
+impl StructureMetadata {
+    /// Keeps the listed particles in the given order, with the bonds whose
+    /// ends are both kept.
+    pub fn select(&self, particles: &[usize]) -> MolResult<Self> {
+        let mut positions = vec![None; self.particles.len()];
+        let mut selected = Vec::with_capacity(particles.len());
+        for (new, old) in particles.iter().enumerate() {
+            let particle = self
+                .particles
+                .get(*old)
+                .ok_or_else(|| MolError::invalid("selected particle is out of bounds"))?;
+            if positions[*old].replace(new).is_some() {
+                return Err(MolError::invalid("a particle was selected twice"));
+            }
+            selected.push(particle.clone());
+        }
+        let position = |old: usize| positions.get(old).copied().flatten();
+        Ok(Self {
+            particles: selected,
+            bonds: self
+                .bonds
+                .iter()
+                .filter_map(|bond| {
+                    Some(MetadataBond {
+                        first: position(bond.first)?,
+                        second: position(bond.second)?,
+                        order: bond.order,
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
 pub trait TrajectoryReader {
     fn capabilities(&self) -> Capabilities;
     fn read_into(&mut self, frame: &mut Frame) -> MolResult<ReadStatus>;
+
+    /// Moves past up to `count` frames and returns how many there were; fewer
+    /// means the end was reached. Skipped frames are not fully checked. Formats
+    /// without a faster way decode and discard them.
+    fn skip_frames(&mut self, count: u64) -> MolResult<u64> {
+        let mut scratch = Frame::empty();
+        for skipped in 0..count {
+            match self.read_into(&mut scratch)? {
+                ReadStatus::Ready => {}
+                ReadStatus::End => return Ok(skipped),
+                ReadStatus::Truncated => {
+                    return Err(self.last_diagnostic().map_or_else(
+                        || MolError::invalid("the trajectory is truncated"),
+                        |diagnostic| MolError::diagnostic(diagnostic.clone()),
+                    ))
+                }
+            }
+        }
+        Ok(count)
+    }
 
     fn particle_names(&self) -> Option<&[String]> {
         None

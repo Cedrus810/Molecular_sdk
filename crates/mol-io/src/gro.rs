@@ -203,6 +203,7 @@ impl<R: BufRead> GroReader<R> {
                 chain_id: None,
                 source_number: Some(source_number.rem_euclid(100_000) as u32),
                 formal_charge: None,
+                canonical: None,
             });
         }
         let Some(box_line) = self.read_line().map_err(crate::trajectory::io_error)? else {
@@ -212,7 +213,7 @@ impl<R: BufRead> GroReader<R> {
         frame.clear_optional_fields();
         frame.set_positions(positions)?;
         frame.set_velocities(has_velocities.then_some(velocities))?;
-        frame.set_cell(Some(cell))?;
+        frame.set_cell(cell)?;
         if self
             .metadata
             .as_ref()
@@ -273,9 +274,6 @@ impl<W: Write> GroWriter<W> {
                 "GRO metadata particle count does not match frame",
             ));
         }
-        let cell = frame
-            .cell()
-            .ok_or_else(|| MolError::unsupported("GRO writing requires a box"))?;
         let result = (|| -> std::io::Result<()> {
             writeln!(self.writer, "{}", comment.unwrap_or("Molecular SDK"))?;
             writeln!(self.writer, "{}", frame.particle_count())?;
@@ -307,9 +305,13 @@ impl<W: Write> GroWriter<W> {
                 }
                 writeln!(self.writer)?;
             }
-            let [a, b, c] = cell.vectors;
-            for value in [a[0], b[1], c[2], a[1], a[2], b[0], b[2], c[0], c[1]] {
-                write!(self.writer, "{}", fixed(value, 8, 3)?)?;
+            // Three zeros stand for no box, as in GROMACS.
+            let numbers = match frame.cell().map(|cell| cell.vectors) {
+                Some([a, b, c]) => &[a[0], b[1], c[2], a[1], a[2], b[0], b[2], c[0], c[1]][..],
+                None => &[0.0; 3],
+            };
+            for value in numbers {
+                write!(self.writer, "{}", fixed(*value, 8, 3)?)?;
             }
             writeln!(self.writer)
         })();
@@ -383,6 +385,7 @@ impl<W: Write> TrajectoryWriter for GroWriter<W> {
                 .map(|(index, name)| ParticleMetadata {
                     source_number: Some(index as u32 + 1),
                     residue_number: Some(index as i32 + 1),
+                    canonical: None,
                     ..ParticleMetadata::new(name.clone())
                 })
                 .collect(),
@@ -424,7 +427,12 @@ fn infer_element(name: &str) -> Option<String> {
         .map(|value| value.to_ascii_uppercase().to_string())
 }
 
-fn parse_box<R: BufRead>(reader: &GroReader<R>, line: &str, number: usize) -> MolResult<Cell> {
+/// Reads the box record. Zeros mean that there is no box.
+fn parse_box<R: BufRead>(
+    reader: &GroReader<R>,
+    line: &str,
+    number: usize,
+) -> MolResult<Option<Cell>> {
     let values = line.split_whitespace().collect::<Vec<_>>();
     if !matches!(values.len(), 3 | 9) {
         return Err(reader.malformed("GRO box must contain three or nine values", number));
@@ -432,6 +440,9 @@ fn parse_box<R: BufRead>(reader: &GroReader<R>, line: &str, number: usize) -> Mo
     let mut numbers = [0.0_f64; 9];
     for (index, value) in values.iter().enumerate() {
         numbers[index] = reader.parse_number(value, number, "box component")?;
+    }
+    if numbers == [0.0; 9] {
+        return Ok(None);
     }
     let vectors = if values.len() == 3 {
         [
@@ -447,6 +458,7 @@ fn parse_box<R: BufRead>(reader: &GroReader<R>, line: &str, number: usize) -> Mo
         ]
     };
     Cell::new(vectors, [Periodicity::Periodic; 3])
+        .map(Some)
         .map_err(|error| reader.malformed(error.to_string(), number))
 }
 
@@ -462,6 +474,26 @@ mod tests {
         "    2MOL      O    2  -0.400   0.500   0.600 -1.0000 -2.0000 -3.0000\n",
         "  1.000  2.000  3.000  0.100  0.200  0.300  0.400  0.500  0.600\n",
     );
+
+    #[test]
+    fn zeros_stand_for_no_box() {
+        let text = FIXTURE.replace(
+            "  1.000  2.000  3.000  0.100  0.200  0.300  0.400  0.500  0.600\n",
+            "   0.00000   0.00000   0.00000\n",
+        );
+        let mut reader = GroReader::new(Cursor::new(text.into_bytes()));
+        let mut frame = Frame::empty();
+        assert_eq!(reader.read_into(&mut frame).unwrap(), ReadStatus::Ready);
+        assert!(frame.cell().is_none());
+        let mut output = Vec::new();
+        let mut writer = GroWriter::new(&mut output);
+        writer
+            .write_frame_with_structure_metadata(&frame, reader.structure_metadata(), None)
+            .unwrap();
+        writer.finish().unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.ends_with("\n   0.000   0.000   0.000\n"), "{text}");
+    }
 
     #[test]
     fn reads_velocities_triclinic_box_and_particle_metadata() {
@@ -509,7 +541,7 @@ mod tests {
         assert_eq!(reader.structure_metadata(), Some(metadata));
 
         let mut writer = GroWriter::new(Vec::new());
-        let oversized = Frame::new(vec![1000.0, 0.0, 0.0]).unwrap();
+        let oversized = Frame::new(vec![10_000.0, 0.0, 0.0]).unwrap();
         let metadata = StructureMetadata {
             particles: vec![ParticleMetadata::new("C")],
             bonds: Vec::new(),

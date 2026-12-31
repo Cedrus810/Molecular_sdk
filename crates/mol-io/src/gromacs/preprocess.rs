@@ -9,6 +9,9 @@ pub struct GromacsReadOptions {
     /// Directories that files may be read from. When empty, the directory of the
     /// topology being read and the current directory are used.
     pub include_roots: Vec<PathBuf>,
+    /// Macros defined before the topology is read, with their values. The MDP
+    /// entry `define` holds them; see [`super::GromacsMdp::defines`].
+    pub defines: Vec<(String, String)>,
     pub max_include_depth: usize,
     pub max_files: usize,
     pub max_expanded_bytes: usize,
@@ -20,6 +23,7 @@ impl GromacsReadOptions {
     pub fn new(topology_directory: impl Into<PathBuf>) -> Self {
         Self {
             include_roots: vec![topology_directory.into()],
+            defines: Vec::new(),
             max_include_depth: 32,
             max_files: 256,
             max_expanded_bytes: 16 * 1024 * 1024,
@@ -42,6 +46,8 @@ pub(crate) struct SourceLine {
     pub text: String,
     pub path: PathBuf,
     pub line: usize,
+    /// Value of `_FF_AMBER_LEAP_ATOM_REORDERING` for this data line.
+    pub leap_reordering: bool,
 }
 
 impl SourceLine {
@@ -87,18 +93,23 @@ impl Preprocessor {
                 roots.push(canonical);
             }
         }
+        let mut macros = HashMap::new();
+        for (name, value) in &options.defines {
+            if !is_identifier(name) {
+                return Err(MolError::invalid(format!(
+                    "invalid GROMACS macro name {name}"
+                )));
+            }
+            macros.insert(name.clone(), value.clone());
+        }
         Ok(Self {
             options,
             roots,
-            macros: HashMap::new(),
+            macros,
             files_read: 0,
             input_bytes: 0,
             expanded_bytes: 0,
         })
-    }
-
-    pub fn is_defined(&self, name: &str) -> bool {
-        self.macros.contains_key(name)
     }
 
     pub fn process(&mut self, path: &Path) -> MolResult<Vec<SourceLine>> {
@@ -210,6 +221,7 @@ impl Preprocessor {
                     text: expanded,
                     path: path.to_path_buf(),
                     line: line_number,
+                    leap_reordering: self.macros.contains_key("_FF_AMBER_LEAP_ATOM_REORDERING"),
                 });
             }
         }

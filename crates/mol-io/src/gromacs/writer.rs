@@ -1,13 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use mol_core::{Cell, Frame, MolError, MolResult, Periodicity, Structure};
+use mol_core::{Cell, Frame, MolError, MolResult, Periodicity, Structure, CELL_MATCH_TOLERANCE_NM};
 use mol_model::{
-    BoundaryCondition, CombinationRule, DihedralKind, ForceSwitch, Hamiltonian,
-    LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PotentialSwitch, PotentialTerm,
-    Topology,
+    BoundaryCondition, CombinationRule, DihedralKind, FixedDistanceSite, ForceSwitch, Hamiltonian,
+    LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PmeSettings, PotentialSwitch,
+    PotentialTerm, Topology,
 };
 
 use crate::{GroWriter, MetadataBond, ParticleMetadata, StructureMetadata, TrajectoryWriter};
@@ -37,6 +37,9 @@ pub struct GromacsWriteSummary {
 pub struct GromacsSystemWriter;
 
 impl GromacsSystemWriter {
+    /// Writes the topology, coordinates, and settings. Tabulated dihedrals get the
+    /// index of their table as its number; write the tables themselves with
+    /// [`GromacsDihedralTable::write_path`](super::GromacsDihedralTable::write_path).
     pub fn write_paths(
         top_path: impl AsRef<Path>,
         gro_path: impl AsRef<Path>,
@@ -48,10 +51,18 @@ impl GromacsSystemWriter {
         let mdp_path = mdp_path.as_ref();
         let layout = Layout::new(system)?;
         let top = render_top(system, &layout)?;
-        let mdp = render_mdp(&system.hamiltonian)?;
+        let constraints = constraint_mdp_mode(system);
+        let mdp = render_mdp(
+            &system.hamiltonian,
+            !system.topology.virtual_sites.is_empty(),
+            constraints,
+        )?;
         write_text(top_path, &top, "GROMACS topology")?;
         write_text(mdp_path, &mdp, "GROMACS MDP")?;
         let mut warnings = render_gro(gro_path, system)?;
+        if let Some(warning) = constraint_deviation_warning(system)? {
+            warnings.push(warning);
+        }
         warnings.insert(
             0,
             "GRO coordinates are rounded to 0.001 nm; compare engines using the rounded coordinates"
@@ -67,15 +78,101 @@ impl GromacsSystemWriter {
 
 struct Layout {
     molecule_types: Vec<MoleculeType>,
+    molecule_instances: Vec<(usize, usize)>,
+    molecules: Vec<MoleculeData>,
     bond_terms: HashMap<(usize, usize), PotentialTerm>,
     angle_terms: HashMap<[usize; 3], PotentialTerm>,
+    urey_bradley_terms: HashMap<[usize; 3], PotentialTerm>,
     dihedral_terms: DihedralTerms,
+    cmap: CmapLayout,
+}
+
+/// Atom-type names and `[ cmaptypes ]` needed to express CMAP in GROMACS.
+///
+/// GROMACS selects a CMAP grid by the bonded types of its five atoms, so atoms
+/// that take part in CMAP terms get their own atom types (same Lennard-Jones
+/// values) carrying the grid role. Without CMAP every atom keeps `T<n>`.
+#[derive(Debug, Clone, Default)]
+struct CmapLayout {
+    /// Atom-type name for every atom.
+    atom_types: Vec<String>,
+    /// Extra atom types: name and the Lennard-Jones type they copy.
+    refined: Vec<(String, usize)>,
+    /// Five type names and the index into `Hamiltonian::cmap_grids`.
+    tuples: Vec<([String; 5], usize)>,
+}
+
+fn cmap_layout(system: &GromacsSystem) -> MolResult<CmapLayout> {
+    let pairwise = pairwise_terms(system)?;
+    let atom_count = system.structure.atoms.len();
+    let mut roles = vec![BTreeSet::<(usize, usize)>::new(); atom_count];
+    let mut cmaps = Vec::new();
+    for term in &system.hamiltonian.terms {
+        if let PotentialTerm::Cmap { atoms, grid, .. } = term {
+            for (position, atom) in atoms.iter().enumerate() {
+                roles[atom.index()].insert((position, *grid));
+            }
+            cmaps.push((*atoms, *grid));
+        }
+    }
+    let mut layout = CmapLayout::default();
+    let mut known = HashMap::<(usize, BTreeSet<(usize, usize)>), String>::new();
+    for (index, atom_roles) in roles.iter().enumerate() {
+        let base = pairwise.type_indexes[index];
+        if atom_roles.is_empty() {
+            layout.atom_types.push(format!("T{}", base + 1));
+            continue;
+        }
+        let key = (base, atom_roles.clone());
+        let name = if let Some(name) = known.get(&key) {
+            name.clone()
+        } else {
+            let name = format!("T{}C{}", base + 1, layout.refined.len() + 1);
+            layout.refined.push((name.clone(), base));
+            known.insert(key, name.clone());
+            name
+        };
+        layout.atom_types.push(name);
+    }
+    let grids = &system.hamiltonian.cmap_grids;
+    let mut by_types = HashMap::<[String; 5], usize>::new();
+    for (atoms, grid) in cmaps {
+        let key: [String; 5] =
+            std::array::from_fn(|index| layout.atom_types[atoms[index].index()].clone());
+        match by_types.get(&key) {
+            Some(existing) if grids[*existing] != grids[grid] => {
+                return Err(MolError::unsupported(
+                    "GROMACS cannot select different CMAP grids for the same five atom types",
+                ));
+            }
+            Some(_) => {}
+            None => {
+                by_types.insert(key.clone(), grid);
+                layout.tuples.push((key, grid));
+            }
+        }
+    }
+    Ok(layout)
 }
 
 struct MoleculeType {
     name: String,
     atoms: Vec<usize>,
-    count: usize,
+    data_index: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+struct MoleculeData {
+    bonds: Vec<usize>,
+    angles: Vec<usize>,
+    dihedrals: Vec<usize>,
+    cmaps: Vec<[usize; 5]>,
+    /// Atom, function, and parameters.
+    position_restraints: Vec<(usize, String)>,
+    virtual_sites: Vec<usize>,
+    constraints: Vec<usize>,
+    exclusions: Vec<usize>,
+    exceptions: Vec<usize>,
 }
 
 impl Layout {
@@ -83,23 +180,32 @@ impl Layout {
         system.structure.validate()?;
         system.topology.validate(&system.structure)?;
         system.hamiltonian.validate(&system.structure)?;
-        if !system.topology.virtual_sites.is_empty() {
-            return Err(MolError::unsupported(
-                "GROMACS writer cannot preserve virtual sites",
-            ));
-        }
         if system.hamiltonian.pairwise.is_none() {
             return Err(MolError::invalid(
                 "GROMACS writer requires pairwise nonbonded parameters",
             ));
         }
         validate_nonbonded_rules(&system.hamiltonian.nonbonded)?;
-        for atom in &system.structure.atoms {
+        let site_atoms = system
+            .topology
+            .virtual_sites
+            .iter()
+            .map(|site| site.atom.index())
+            .collect::<HashSet<_>>();
+        for (index, atom) in system.structure.atoms.iter().enumerate() {
             let mass = atom
                 .mass
-                .filter(|mass| mass.as_da().is_finite() && mass.as_da() > 0.0)
-                .ok_or_else(|| MolError::invalid("GROMACS atoms require positive finite masses"))?;
-            let _ = mass;
+                .filter(|mass| mass.as_da().is_finite())
+                .ok_or_else(|| MolError::invalid("GROMACS atoms require finite masses"))?;
+            if site_atoms.contains(&index) {
+                if mass.as_da() != 0.0 {
+                    return Err(MolError::invalid(
+                        "GROMACS virtual-site atoms must have zero mass",
+                    ));
+                }
+            } else if mass.as_da() <= 0.0 {
+                return Err(MolError::invalid("GROMACS atoms require positive masses"));
+            }
         }
         if let Some(frame) = &system.coordinates {
             if frame.particle_count() != system.structure.atoms.len() {
@@ -178,9 +284,23 @@ impl Layout {
                 ));
             }
         }
+        for site in &system.topology.virtual_sites {
+            let component = atom_component[site.atom.index()];
+            if site
+                .parents
+                .iter()
+                .any(|parent| atom_component[parent.index()] != component)
+            {
+                return Err(MolError::invalid(
+                    "GROMACS virtual sites cannot cross molecule boundaries",
+                ));
+            }
+        }
         let bond_terms = collect_bond_terms(system)?;
         let angle_terms = collect_angle_terms(system)?;
+        let urey_bradley_terms = collect_urey_bradley_terms(system)?;
         let dihedral_terms = collect_dihedral_terms(system)?;
+        let cmap = cmap_layout(system)?;
         let (lj_terms, coulomb_terms) = collect_exception_terms(system)?;
         validate_exception_terms(system, &lj_terms, &coulomb_terms)?;
         for exclusion in &system.topology.exclusions {
@@ -198,38 +318,139 @@ impl Layout {
             }
         }
 
-        let mut molecule_types = Vec::<MoleculeType>::new();
-        let mut signatures = HashMap::<String, usize>::new();
-        for atoms in &components {
-            let signature = render_molecule(
-                "MOL",
-                atoms,
-                system,
-                &Layout {
-                    molecule_types: Vec::new(),
-                    bond_terms: bond_terms.clone(),
-                    angle_terms: angle_terms.clone(),
-                    dihedral_terms: dihedral_terms.clone(),
-                },
-            )?;
-            if let Some(index) = signatures.get(&signature) {
-                molecule_types[*index].count += 1;
-            } else {
-                let index = molecule_types.len();
-                signatures.insert(signature.clone(), index);
-                molecule_types.push(MoleculeType {
-                    name: format!("M{}", index + 1),
-                    atoms: atoms.clone(),
-                    count: 1,
-                });
+        let mut molecules = vec![MoleculeData::default(); components.len()];
+        for (index, bond) in system.topology.bonds.iter().enumerate() {
+            molecules[atom_component[bond.atoms[0].index()]]
+                .bonds
+                .push(index);
+        }
+        for (index, angle) in system.topology.angles.iter().enumerate() {
+            molecules[atom_component[angle.atoms[0].index()]]
+                .angles
+                .push(index);
+        }
+        for (index, dihedral) in system.topology.dihedrals.iter().enumerate() {
+            molecules[atom_component[dihedral.atoms[0].index()]]
+                .dihedrals
+                .push(index);
+        }
+        for term in &system.hamiltonian.terms {
+            if let PotentialTerm::Cmap { atoms, .. } = term {
+                molecules[atom_component[atoms[0].index()]]
+                    .cmaps
+                    .push(atoms.map(|atom| atom.index()));
+            } else if let PotentialTerm::PositionRestraint {
+                atoms: [atom],
+                force_constants_kj_per_mol_nm2,
+                ..
+            } = term
+            {
+                molecules[atom_component[atom.index()]]
+                    .position_restraints
+                    .push((
+                        atom.index(),
+                        format!("1 {}", force_constants_kj_per_mol_nm2.map(number).join(" ")),
+                    ));
+            } else if let PotentialTerm::FlatBottomRestraint {
+                atoms: [atom],
+                axes,
+                radius_nm,
+                inverted,
+                force_constant_kj_per_mol_nm2,
+                ..
+            } = term
+            {
+                let geometry = match axes {
+                    [true, true, true] => 1,
+                    [true, false, false] => 3,
+                    [false, true, false] => 4,
+                    [false, false, true] => 5,
+                    [false, true, true] => 6,
+                    [true, false, true] => 7,
+                    [true, true, false] => 8,
+                    [false, false, false] => {
+                        return Err(MolError::invalid("a flat-bottom restraint has no axis"))
+                    }
+                };
+                if *inverted && *radius_nm == 0.0 {
+                    continue; // It never acts, and GROMACS has no sign for it.
+                }
+                let radius = if *inverted { -radius_nm } else { *radius_nm };
+                molecules[atom_component[atom.index()]]
+                    .position_restraints
+                    .push((
+                        atom.index(),
+                        format!(
+                            "2 {geometry} {} {}",
+                            number(radius),
+                            number(*force_constant_kj_per_mol_nm2)
+                        ),
+                    ));
             }
         }
-        Ok(Self {
-            molecule_types,
+        for (index, site) in system.topology.virtual_sites.iter().enumerate() {
+            molecules[atom_component[site.atom.index()]]
+                .virtual_sites
+                .push(index);
+        }
+        for (index, constraint) in system.topology.constraints.iter().enumerate() {
+            molecules[atom_component[constraint.atoms[0].index()]]
+                .constraints
+                .push(index);
+        }
+        for (index, exclusion) in system.topology.exclusions.iter().enumerate() {
+            molecules[atom_component[exclusion.first.index()]]
+                .exclusions
+                .push(index);
+        }
+        for (index, exception) in system.topology.exceptions.iter().enumerate() {
+            molecules[atom_component[exception.first.index()]]
+                .exceptions
+                .push(index);
+        }
+
+        let mut layout = Self {
+            molecule_types: Vec::new(),
+            molecule_instances: Vec::new(),
+            molecules,
             bond_terms,
             angle_terms,
+            urey_bradley_terms,
             dihedral_terms,
-        })
+            cmap,
+        };
+        let mut signatures = HashMap::<String, usize>::new();
+        for (data_index, atoms) in components.iter().enumerate() {
+            let signature =
+                render_molecule("MOL", atoms, system, &layout.molecules[data_index], &layout)?;
+            if let Some(index) = signatures.get(&signature) {
+                let index = *index;
+                match layout.molecule_instances.last_mut() {
+                    Some((last, count)) if *last == index => *count += 1,
+                    _ => layout.molecule_instances.push((index, 1)),
+                }
+            } else {
+                let index = layout.molecule_types.len();
+                signatures.insert(signature.clone(), index);
+                layout.molecule_types.push(MoleculeType {
+                    name: format!("M{}", index + 1),
+                    atoms: atoms.clone(),
+                    data_index,
+                });
+                layout.molecule_instances.push((index, 1));
+            }
+        }
+        Ok(layout)
+    }
+}
+
+/// Order of the functions of one dihedral.
+fn function_rank(term: &PotentialTerm) -> u8 {
+    match term {
+        PotentialTerm::DihedralPeriodic { .. } => 0,
+        PotentialTerm::DihedralRyckaertBellemans { .. } => 1,
+        PotentialTerm::DihedralTabulated { .. } => 2,
+        _ => 3,
     }
 }
 
@@ -266,6 +487,12 @@ fn connected_components(system: &GromacsSystem) -> MolResult<Vec<Vec<usize>>> {
         adjacency[first].push(second);
         adjacency[second].push(first);
     }
+    for site in &system.topology.virtual_sites {
+        for parent in &site.parents {
+            adjacency[site.atom.index()].push(parent.index());
+            adjacency[parent.index()].push(site.atom.index());
+        }
+    }
     let mut seen = vec![false; atom_count];
     let mut components = Vec::new();
     for start in 0..atom_count {
@@ -300,9 +527,20 @@ fn connected_components(system: &GromacsSystem) -> MolResult<Vec<Vec<usize>>> {
 
 fn collect_bond_terms(system: &GromacsSystem) -> MolResult<HashMap<(usize, usize), PotentialTerm>> {
     let mut terms = HashMap::new();
+    let constrained = system
+        .topology
+        .constraints
+        .iter()
+        .map(|constraint| pair_index(constraint.atoms[0].index(), constraint.atoms[1].index()))
+        .collect::<HashSet<_>>();
     for term in &system.hamiltonian.terms {
         if let PotentialTerm::BondHarmonic { atoms, .. } = term {
             let key = pair_index(atoms[0].index(), atoms[1].index());
+            if constrained.contains(&key) {
+                return Err(MolError::invalid(
+                    "GROMACS constrained bonds must not retain harmonic bond terms",
+                ));
+            }
             if terms.insert(key, term.clone()).is_some() {
                 return Err(MolError::invalid("duplicate GROMACS harmonic bond term"));
             }
@@ -312,6 +550,9 @@ fn collect_bond_terms(system: &GromacsSystem) -> MolResult<HashMap<(usize, usize
         .topology
         .bonds
         .iter()
+        .filter(|bond| {
+            !constrained.contains(&pair_index(bond.atoms[0].index(), bond.atoms[1].index()))
+        })
         .map(|bond| pair_index(bond.atoms[0].index(), bond.atoms[1].index()))
         .collect::<HashSet<_>>();
     if topology != terms.keys().copied().collect() {
@@ -352,10 +593,49 @@ fn collect_angle_terms(system: &GromacsSystem) -> MolResult<HashMap<[usize; 3], 
     Ok(terms)
 }
 
+fn collect_urey_bradley_terms(
+    system: &GromacsSystem,
+) -> MolResult<HashMap<[usize; 3], PotentialTerm>> {
+    let mut terms = HashMap::new();
+    for term in &system.hamiltonian.terms {
+        if let PotentialTerm::UreyBradley { atoms, .. } = term {
+            let key = angle_key([atoms[0].index(), atoms[1].index(), atoms[2].index()]);
+            if terms.insert(key, term.clone()).is_some() {
+                return Err(MolError::invalid("duplicate GROMACS Urey-Bradley term"));
+            }
+        }
+    }
+    let topology = system
+        .topology
+        .angles
+        .iter()
+        .map(|angle| {
+            angle_key([
+                angle.atoms[0].index(),
+                angle.atoms[1].index(),
+                angle.atoms[2].index(),
+            ])
+        })
+        .collect::<HashSet<_>>();
+    if !terms.keys().all(|key| topology.contains(key)) {
+        return Err(MolError::invalid(
+            "GROMACS Urey-Bradley terms must belong to topology angles",
+        ));
+    }
+    Ok(terms)
+}
+
 fn collect_dihedral_terms(system: &GromacsSystem) -> MolResult<DihedralTerms> {
     let mut terms = HashMap::<_, Vec<_>>::new();
     for term in &system.hamiltonian.terms {
-        if let PotentialTerm::DihedralPeriodic { atoms, kind, .. } = term {
+        if let PotentialTerm::DihedralRyckaertBellemans { atoms, .. }
+        | PotentialTerm::DihedralTabulated { atoms, .. } = term
+        {
+            let kind = DihedralKind::Proper;
+            let atoms = atoms.map(|atom| atom.index());
+            let key = (dihedral_key_for_kind(atoms, kind), kind);
+            terms.entry(key).or_default().push(term.clone());
+        } else if let PotentialTerm::DihedralPeriodic { atoms, kind, .. } = term {
             let key = (
                 dihedral_key_for_kind(
                     [
@@ -367,6 +647,20 @@ fn collect_dihedral_terms(system: &GromacsSystem) -> MolResult<DihedralTerms> {
                     *kind,
                 ),
                 *kind,
+            );
+            terms.entry(key).or_default().push(term.clone());
+        } else if let PotentialTerm::ImproperHarmonic { atoms, .. } = term {
+            let key = (
+                dihedral_key_for_kind(
+                    [
+                        atoms[0].index(),
+                        atoms[1].index(),
+                        atoms[2].index(),
+                        atoms[3].index(),
+                    ],
+                    DihedralKind::Improper,
+                ),
+                DihedralKind::Improper,
             );
             terms.entry(key).or_default().push(term.clone());
         }
@@ -464,21 +758,10 @@ fn validate_exception_terms(
             "GROMACS pairwise exclusions do not match topology exclusions and exceptions",
         ));
     }
-    let adjacency = structure_adjacency(system);
     for exception in &system.topology.exceptions {
         if exception.charge_scale < 0.0 || exception.lj_scale < 0.0 {
             return Err(MolError::invalid(
                 "GROMACS exception scales must be nonnegative",
-            ));
-        }
-        if graph_distance(
-            &adjacency,
-            exception.first.index(),
-            exception.second.index(),
-        ) != Some(3)
-        {
-            return Err(MolError::invalid(
-                "GROMACS writer exceptions must be 1-4 pairs",
             ));
         }
         let key = pair_index(exception.first.index(), exception.second.index());
@@ -517,35 +800,6 @@ fn validate_exception_terms(
     Ok(())
 }
 
-fn structure_adjacency(system: &GromacsSystem) -> Vec<Vec<usize>> {
-    let mut adjacency = vec![Vec::new(); system.structure.atoms.len()];
-    for bond in &system.structure.bonds {
-        let first = bond.first.index();
-        let second = bond.second.index();
-        adjacency[first].push(second);
-        adjacency[second].push(first);
-    }
-    adjacency
-}
-
-fn graph_distance(adjacency: &[Vec<usize>], start: usize, target: usize) -> Option<usize> {
-    let mut distances = HashMap::from([(start, 0_usize)]);
-    let mut queue = std::collections::VecDeque::from([start]);
-    while let Some(atom) = queue.pop_front() {
-        let distance = distances[&atom];
-        if atom == target {
-            return Some(distance);
-        }
-        for neighbor in &adjacency[atom] {
-            if !distances.contains_key(neighbor) {
-                distances.insert(*neighbor, distance + 1);
-                queue.push_back(*neighbor);
-            }
-        }
-    }
-    None
-}
-
 fn render_top(system: &GromacsSystem, layout: &Layout) -> MolResult<String> {
     let pairwise = pairwise_terms(system)?;
     let mut output = String::from("; Generated by Molecular SDK\n[ defaults ]\n");
@@ -581,17 +835,80 @@ fn render_top(system: &GromacsSystem, layout: &Layout) -> MolResult<String> {
             number(w)
         ));
     }
+    for (name, base) in &layout.cmap.refined {
+        let parameters = pairwise
+            .lj_parameters(*base, *base)
+            .ok_or_else(|| MolError::invalid("GROMACS Lennard-Jones type table is incomplete"))?;
+        let (v, w) = lj_vw(system.hamiltonian.nonbonded.combination_rule, parameters);
+        let representative = system
+            .structure
+            .atoms
+            .iter()
+            .find(|atom| layout.cmap.atom_types[atom.id.index()] == *name);
+        let mass = representative
+            .and_then(|atom| atom.mass)
+            .map_or(0.0, |mass| mass.as_da());
+        let atomic_number = representative
+            .and_then(|atom| atom.element.as_deref())
+            .map_or(0, atomic_number);
+        output.push_str(&format!(
+            "{} {} {} 0 A {} {}\n",
+            name,
+            atomic_number,
+            number(mass),
+            number(v),
+            number(w)
+        ));
+    }
     let overrides = nonbonded_overrides(system)?;
     if !overrides.is_empty() {
+        let variants = |type_index: usize| {
+            std::iter::once(format!("T{}", type_index + 1)).chain(
+                layout
+                    .cmap
+                    .refined
+                    .iter()
+                    .filter(move |(_, base)| *base == type_index)
+                    .map(|(name, _)| name.clone()),
+            )
+        };
         output.push_str("\n[ nonbond_params ]\n");
         for (first, second, v, w) in overrides {
+            for first_name in variants(first) {
+                for second_name in variants(second) {
+                    output.push_str(&format!(
+                        "{first_name} {second_name} 1 {} {}\n",
+                        number(v),
+                        number(w)
+                    ));
+                }
+            }
+        }
+    }
+    if !layout.cmap.tuples.is_empty() {
+        output.push_str("\n[ cmaptypes ]\n");
+        for (names, grid_index) in &layout.cmap.tuples {
+            let grid = &system.hamiltonian.cmap_grids[*grid_index];
             output.push_str(&format!(
-                "T{} T{} 1 {} {}\n",
-                first + 1,
-                second + 1,
-                number(v),
-                number(w)
+                "{} 1 {} {} \\\n",
+                names.join(" "),
+                grid.size,
+                grid.size
             ));
+            let chunks = grid.energies_kj_per_mol.chunks(10).collect::<Vec<_>>();
+            for (index, chunk) in chunks.iter().enumerate() {
+                let line = chunk
+                    .iter()
+                    .map(|value| number(*value))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                output.push_str(&line);
+                output.push_str(if index + 1 == chunks.len() {
+                    "\n"
+                } else {
+                    " \\\n"
+                });
+            }
         }
     }
     for molecule in &layout.molecule_types {
@@ -600,14 +917,18 @@ fn render_top(system: &GromacsSystem, layout: &Layout) -> MolResult<String> {
             &molecule.name,
             &molecule.atoms,
             system,
+            &layout.molecules[molecule.data_index],
             layout,
         )?);
     }
     output.push_str("\n[ system ]\n");
     output.push_str(system.system_name.as_deref().unwrap_or("Molecular SDK"));
     output.push_str("\n\n[ molecules ]\n");
-    for molecule in &layout.molecule_types {
-        output.push_str(&format!("{} {}\n", molecule.name, molecule.count));
+    for (index, count) in &layout.molecule_instances {
+        output.push_str(&format!(
+            "{} {}\n",
+            layout.molecule_types[*index].name, count
+        ));
     }
     Ok(output)
 }
@@ -616,6 +937,7 @@ fn render_molecule(
     name: &str,
     atoms: &[usize],
     system: &GromacsSystem,
+    data: &MoleculeData,
     layout: &Layout,
 ) -> MolResult<String> {
     let pairwise = pairwise_terms(system)?;
@@ -649,9 +971,9 @@ fn render_molecule(
             .mass
             .ok_or_else(|| MolError::invalid("GROMACS atom mass is missing"))?;
         output.push_str(&format!(
-            "{} T{} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {}\n",
             local_index + 1,
-            pairwise.type_indexes[global_index] + 1,
+            layout.cmap.atom_types[global_index],
             residue_number,
             residue_name,
             gro_token(
@@ -665,12 +987,21 @@ fn render_molecule(
         ));
     }
 
-    let mut bonds = system
-        .topology
+    let constrained_pairs = data
+        .constraints
+        .iter()
+        .map(|index| &system.topology.constraints[*index])
+        .map(|constraint| pair_index(constraint.atoms[0].index(), constraint.atoms[1].index()))
+        .collect::<HashSet<_>>();
+    let mut bonds = data
         .bonds
         .iter()
+        .map(|index| &system.topology.bonds[*index])
         .filter(|bond| {
-            local.contains_key(&bond.atoms[0].index()) && local.contains_key(&bond.atoms[1].index())
+            local.contains_key(&bond.atoms[0].index())
+                && local.contains_key(&bond.atoms[1].index())
+                && !constrained_pairs
+                    .contains(&pair_index(bond.atoms[0].index(), bond.atoms[1].index()))
         })
         .map(|bond| {
             let first = local[&bond.atoms[0].index()];
@@ -703,10 +1034,10 @@ fn render_molecule(
         }
     }
 
-    let mut angles = system
-        .topology
+    let mut angles = data
         .angles
         .iter()
+        .map(|index| &system.topology.angles[*index])
         .filter(|angle| {
             angle
                 .atoms
@@ -725,9 +1056,10 @@ fn render_molecule(
     if !angles.is_empty() {
         output.push_str("\n[ angles ]\n");
         for key in angles {
+            let global_key = angle_key([atoms[key[0]], atoms[key[1]], atoms[key[2]]]);
             let term = layout
                 .angle_terms
-                .get(&angle_key([atoms[key[0]], atoms[key[1]], atoms[key[2]]]))
+                .get(&global_key)
                 .ok_or_else(|| MolError::invalid("missing GROMACS angle term"))?;
             if let PotentialTerm::AngleHarmonic {
                 equilibrium,
@@ -735,22 +1067,40 @@ fn render_molecule(
                 ..
             } = term
             {
-                output.push_str(&format!(
-                    "{} {} {} 1 {} {}\n",
-                    key[0] + 1,
-                    key[1] + 1,
-                    key[2] + 1,
-                    number(equilibrium.as_rad().to_degrees()),
-                    number(*force_constant_kj_per_mol_rad2)
-                ));
+                if let Some(PotentialTerm::UreyBradley {
+                    equilibrium: ub_equilibrium,
+                    force_constant_kj_per_mol_nm2: ub_constant,
+                    ..
+                }) = layout.urey_bradley_terms.get(&global_key)
+                {
+                    output.push_str(&format!(
+                        "{} {} {} 5 {} {} {} {}\n",
+                        key[0] + 1,
+                        key[1] + 1,
+                        key[2] + 1,
+                        number(equilibrium.as_rad().to_degrees()),
+                        number(*force_constant_kj_per_mol_rad2),
+                        number(ub_equilibrium.as_nm()),
+                        number(*ub_constant)
+                    ));
+                } else {
+                    output.push_str(&format!(
+                        "{} {} {} 1 {} {}\n",
+                        key[0] + 1,
+                        key[1] + 1,
+                        key[2] + 1,
+                        number(equilibrium.as_rad().to_degrees()),
+                        number(*force_constant_kj_per_mol_rad2)
+                    ));
+                }
             }
         }
     }
 
-    let mut dihedrals = system
-        .topology
+    let mut dihedrals = data
         .dihedrals
         .iter()
+        .map(|index| &system.topology.dihedrals[*index])
         .filter(|dihedral| {
             dihedral
                 .atoms
@@ -804,10 +1154,47 @@ fn render_molecule(
                 ) => (*left_periodicity, left_phase.as_rad(), *left_constant)
                     .partial_cmp(&(*right_periodicity, right_phase.as_rad(), *right_constant))
                     .unwrap_or(std::cmp::Ordering::Equal),
-                _ => std::cmp::Ordering::Equal,
+                _ => function_rank(left).cmp(&function_rank(right)),
             });
             for term in terms {
-                if let PotentialTerm::DihedralPeriodic {
+                if let PotentialTerm::DihedralRyckaertBellemans {
+                    coefficients_kj_per_mol,
+                    ..
+                } = term
+                {
+                    output.push_str(&format!(
+                        "{} {} {} {} 3 {}\n",
+                        key[0] + 1,
+                        key[1] + 1,
+                        key[2] + 1,
+                        key[3] + 1,
+                        coefficients_kj_per_mol.map(number).join(" ")
+                    ));
+                } else if let PotentialTerm::DihedralTabulated { table, scale, .. } = term {
+                    output.push_str(&format!(
+                        "{} {} {} {} 8 {table} {}\n",
+                        key[0] + 1,
+                        key[1] + 1,
+                        key[2] + 1,
+                        key[3] + 1,
+                        number(scale)
+                    ));
+                } else if let PotentialTerm::ImproperHarmonic {
+                    equilibrium,
+                    force_constant_kj_per_mol_rad2,
+                    ..
+                } = term
+                {
+                    output.push_str(&format!(
+                        "{} {} {} {} 2 {} {}\n",
+                        key[0] + 1,
+                        key[1] + 1,
+                        key[2] + 1,
+                        key[3] + 1,
+                        number(equilibrium.as_rad().to_degrees()),
+                        number(force_constant_kj_per_mol_rad2)
+                    ));
+                } else if let PotentialTerm::DihedralPeriodic {
                     force_constant_kj_per_mol,
                     periodicity,
                     phase,
@@ -831,10 +1218,163 @@ fn render_molecule(
         }
     }
 
-    let mut constraints = system
-        .topology
+    let mut cmaps = data
+        .cmaps
+        .iter()
+        .map(|atoms| atoms.map(|atom| local[&atom]))
+        .collect::<Vec<_>>();
+    cmaps.sort_unstable();
+    if !cmaps.is_empty() {
+        output.push_str("\n[ cmap ]\n");
+        for atoms in cmaps {
+            output.push_str(&format!(
+                "{} {} {} {} {} 1\n",
+                atoms[0] + 1,
+                atoms[1] + 1,
+                atoms[2] + 1,
+                atoms[3] + 1,
+                atoms[4] + 1
+            ));
+        }
+    }
+
+    let mut restraints = data
+        .position_restraints
+        .iter()
+        .map(|(atom, parameters)| (local[atom], parameters))
+        .collect::<Vec<_>>();
+    restraints.sort_by_key(|(atom, _)| *atom);
+    if !restraints.is_empty() {
+        output.push_str("\n[ position_restraints ]\n");
+        for (atom, parameters) in restraints {
+            output.push_str(&format!("{} {parameters}\n", atom + 1));
+        }
+    }
+
+    let virtual_sites = data
+        .virtual_sites
+        .iter()
+        .map(|index| &system.topology.virtual_sites[*index])
+        .filter(|site| {
+            local.contains_key(&site.atom.index())
+                && site
+                    .parents
+                    .iter()
+                    .all(|parent| local.contains_key(&parent.index()))
+        })
+        .map(|site| {
+            let atom = local[&site.atom.index()];
+            let parents = site
+                .parents
+                .iter()
+                .map(|parent| local[&parent.index()])
+                .collect::<Vec<_>>();
+            (atom, parents, &site.geometry)
+        })
+        .collect::<Vec<_>>();
+    if !virtual_sites.is_empty() {
+        let mut vs2 = Vec::new();
+        let mut vs3 = Vec::new();
+        for (atom, parents, geometry) in &virtual_sites {
+            match geometry {
+                mol_model::VirtualSiteGeometry::Linear { weights }
+                    if parents.len() == 2
+                        && weights.len() == 2
+                        && (weights[0] + weights[1] - 1.0).abs() <= 1.0e-12 =>
+                {
+                    vs2.push(format!(
+                        "{} {} {} 1 {}\n",
+                        atom + 1,
+                        parents[0] + 1,
+                        parents[1] + 1,
+                        number(weights[1])
+                    ));
+                }
+                mol_model::VirtualSiteGeometry::Linear { weights }
+                    if parents.len() == 3
+                        && weights.len() == 3
+                        && (weights[0] + weights[1] + weights[2] - 1.0).abs() <= 1.0e-12 =>
+                {
+                    vs3.push(format!(
+                        "{} {} {} {} 1 {} {}\n",
+                        atom + 1,
+                        parents[0] + 1,
+                        parents[1] + 1,
+                        parents[2] + 1,
+                        number(weights[1]),
+                        number(weights[2])
+                    ));
+                }
+                mol_model::VirtualSiteGeometry::OutOfPlane {
+                    weights,
+                    cross_coefficient,
+                } if parents.len() == 3
+                    && (weights[0] + weights[1] + weights[2] - 1.0).abs() <= 1.0e-12 =>
+                {
+                    vs3.push(format!(
+                        "{} {} {} {} 4 {} {} {}\n",
+                        atom + 1,
+                        parents[0] + 1,
+                        parents[1] + 1,
+                        parents[2] + 1,
+                        number(weights[1]),
+                        number(weights[2]),
+                        number(*cross_coefficient)
+                    ));
+                }
+                _ => {
+                    let site = geometry.fixed_distance().ok_or_else(|| {
+                        MolError::unsupported(
+                            "GROMACS has no virtual site with this geometry; it needs weights that add up to one, or a fixed distance from the first parent in the plane of the parents",
+                        )
+                    })?;
+                    let indexes = std::iter::once(atom)
+                        .chain(parents)
+                        .map(|index| (index + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    match site {
+                        FixedDistanceSite::Line { distance_nm } => {
+                            vs2.push(format!("{indexes} 2 {}\n", number(distance_nm)));
+                        }
+                        FixedDistanceSite::Plane {
+                            fraction,
+                            distance_nm,
+                        } => vs3.push(format!(
+                            "{indexes} 2 {} {}\n",
+                            number(fraction),
+                            number(distance_nm)
+                        )),
+                        FixedDistanceSite::Angle {
+                            angle_rad,
+                            distance_nm,
+                        } => vs3.push(format!(
+                            "{indexes} 3 {} {}\n",
+                            number(angle_rad.to_degrees()),
+                            number(distance_nm)
+                        )),
+                    }
+                }
+            }
+        }
+        if !vs2.is_empty() {
+            output.push_str("\n[ virtual_sites2 ]\n");
+            for line in vs2 {
+                output.push_str(&line);
+            }
+        }
+        if !vs3.is_empty() {
+            output.push_str("\n[ virtual_sites3 ]\n");
+            for line in vs3 {
+                output.push_str(&line);
+            }
+        }
+    }
+
+    let mut constraints = data
         .constraints
         .iter()
+        .map(|index| &system.topology.constraints[*index])
         .filter(|constraint| {
             constraint
                 .atoms
@@ -850,28 +1390,94 @@ fn render_molecule(
         })
         .collect::<Vec<_>>();
     constraints.sort_by_key(|left| (left.0, left.1));
+    let mut settles = Vec::new();
+    let mut settle_pairs = HashSet::new();
+    for (index, global) in atoms.iter().copied().enumerate() {
+        if index + 2 >= atoms.len()
+            || !is_oxygen(&system.structure.atoms[global])
+            || !is_hydrogen(&system.structure.atoms[atoms[index + 1]])
+            || !is_hydrogen(&system.structure.atoms[atoms[index + 2]])
+        {
+            continue;
+        }
+        let oxygen = index;
+        let first = index + 1;
+        let second = index + 2;
+        let pairs = [
+            pair_index(oxygen, first),
+            pair_index(oxygen, second),
+            pair_index(first, second),
+        ];
+        if constraints.iter().any(|(left, right, _)| {
+            let key = pair_index(*left, *right);
+            !pairs.contains(&key)
+                && (key.0 == oxygen
+                    || key.1 == oxygen
+                    || key.0 == first
+                    || key.1 == first
+                    || key.0 == second
+                    || key.1 == second)
+        }) {
+            continue;
+        }
+        let distance = |key| {
+            constraints
+                .iter()
+                .find(|(left, right, _)| pair_index(*left, *right) == key)
+                .map(|(_, _, distance)| *distance)
+        };
+        let (Some(first_distance), Some(second_distance), Some(hydrogen_distance)) =
+            (distance(pairs[0]), distance(pairs[1]), distance(pairs[2]))
+        else {
+            continue;
+        };
+        if (first_distance.as_nm() - second_distance.as_nm()).abs() > 1.0e-6 {
+            continue;
+        }
+        settles.push((oxygen, first_distance, hydrogen_distance));
+        settle_pairs.extend(pairs);
+    }
+    if !settles.is_empty() {
+        output.push_str("\n[ settles ]\n");
+        for (oxygen, bond, hydrogens) in settles {
+            output.push_str(&format!(
+                "{} 1 {} {}\n",
+                oxygen + 1,
+                number(bond.as_nm()),
+                number(hydrogens.as_nm())
+            ));
+        }
+    }
+    constraints.retain(|(first, second, _)| !settle_pairs.contains(&pair_index(*first, *second)));
     if !constraints.is_empty() {
         output.push_str("\n[ constraints ]\n");
         for (first, second, distance) in constraints {
+            let is_bond = data.bonds.iter().any(|index| {
+                let bond = &system.topology.bonds[*index];
+                let bond_first = local[&bond.atoms[0].index()];
+                let bond_second = local[&bond.atoms[1].index()];
+                pair_index(bond_first, bond_second) == pair_index(first, second)
+            });
+            let function = if is_bond { 1 } else { 2 };
             output.push_str(&format!(
-                "{} {} 2 {}\n",
+                "{} {} {} {}\n",
                 first + 1,
                 second + 1,
+                function,
                 number(distance.as_nm())
             ));
         }
     }
 
-    let mut exclusions = system
-        .topology
+    let mut exclusions = data
         .exclusions
         .iter()
+        .map(|index| &system.topology.exclusions[*index])
         .map(|exclusion| (exclusion.first, exclusion.second))
         .chain(
-            system
-                .topology
-                .exceptions
+            data.exceptions
                 .iter()
+                .map(|index| &system.topology.exceptions[*index])
                 .map(|exception| (exception.first, exception.second)),
         )
         .filter(|(first, second)| {
@@ -888,10 +1494,10 @@ fn render_molecule(
         }
     }
 
-    let mut exceptions = system
-        .topology
+    let mut exceptions = data
         .exceptions
         .iter()
+        .map(|index| &system.topology.exceptions[*index])
         .filter(|exception| {
             local.contains_key(&exception.first.index())
                 && local.contains_key(&exception.second.index())
@@ -1066,7 +1672,40 @@ fn pair_charges(
     Ok((1.0, charge_product, 1.0))
 }
 
-fn render_mdp(hamiltonian: &Hamiltonian) -> MolResult<String> {
+fn constraint_mdp_mode(system: &GromacsSystem) -> &'static str {
+    if system.topology.constraints.is_empty() {
+        return "none";
+    }
+    let constrained = system
+        .topology
+        .constraints
+        .iter()
+        .map(|constraint| pair_index(constraint.atoms[0].index(), constraint.atoms[1].index()))
+        .collect::<HashSet<_>>();
+    let mut hydrogen_bonds = 0;
+    let mut constrained_hydrogen_bonds = 0;
+    for bond in &system.topology.bonds {
+        if is_hydrogen(&system.structure.atoms[bond.atoms[0].index()])
+            || is_hydrogen(&system.structure.atoms[bond.atoms[1].index()])
+        {
+            hydrogen_bonds += 1;
+            if constrained.contains(&pair_index(bond.atoms[0].index(), bond.atoms[1].index())) {
+                constrained_hydrogen_bonds += 1;
+            }
+        }
+    }
+    if hydrogen_bonds > 0 && hydrogen_bonds == constrained_hydrogen_bonds {
+        "h-bonds"
+    } else {
+        "none"
+    }
+}
+
+fn render_mdp(
+    hamiltonian: &Hamiltonian,
+    has_virtual_sites: bool,
+    constraints: &str,
+) -> MolResult<String> {
     let settings = &hamiltonian.settings;
     if settings.boundary == BoundaryCondition::Unknown {
         return Err(MolError::invalid("GROMACS boundary condition is unknown"));
@@ -1146,18 +1785,45 @@ fn render_mdp(hamiltonian: &Hamiltonian) -> MolResult<String> {
     if let Some(value) = settings.reaction_field_dielectric_constant {
         output.push_str(&format!("epsilon-rf = {}\n", number(value)));
     }
-    output.push_str(concat!(
-        "dispcorr = no\n",
-        "constraints = none\n",
-        "integrator = md\n",
-        "dt = 0.001\n",
-        "nsteps = 0\n",
-        "nstenergy = 1\n",
-        "nstcalcenergy = 1\n",
-        "nstlist = 1\n",
-        "cutoff-scheme = Verlet\n",
-        "continuation = yes\n",
-        "nstfout = 1\n",
+    if settings.long_range_electrostatics == LongRangeElectrostatics::Pme {
+        if let Some(pme) = settings.pme {
+            if let Some(beta) = pme.beta_per_nm {
+                let relative_tolerance = PmeSettings::ewald_rtol_from_beta(beta, cutoff.as_nm())?;
+                output.push_str(&format!("ewald-rtol = {}\n", number(relative_tolerance)));
+            }
+            if let Some(nx) = pme.nx {
+                output.push_str(&format!("fourier-nx = {nx}\n"));
+            }
+            if let Some(ny) = pme.ny {
+                output.push_str(&format!("fourier-ny = {ny}\n"));
+            }
+            if let Some(nz) = pme.nz {
+                output.push_str(&format!("fourier-nz = {nz}\n"));
+            }
+            if let Some(spacing) = pme.fourier_spacing_nm {
+                output.push_str(&format!("fourierspacing = {}\n", number(spacing)));
+            }
+            if let Some(order) = pme.interpolation_order {
+                output.push_str(&format!("pme-order = {order}\n"));
+            }
+        }
+    }
+    let continuation = if has_virtual_sites { "no" } else { "yes" };
+    output.push_str(&format!(
+        concat!(
+            "dispcorr = no\n",
+            "constraints = {}\n",
+            "integrator = md\n",
+            "dt = 0.001\n",
+            "nsteps = 0\n",
+            "nstenergy = 1\n",
+            "nstcalcenergy = 1\n",
+            "nstlist = 1\n",
+            "cutoff-scheme = Verlet\n",
+            "continuation = {}\n",
+            "nstfout = 1\n",
+        ),
+        constraints, continuation
     ));
     Ok(output)
 }
@@ -1167,21 +1833,39 @@ fn render_gro(path: &Path, system: &GromacsSystem) -> MolResult<Vec<String>> {
         .coordinates
         .as_ref()
         .ok_or_else(|| MolError::invalid("GROMACS writer requires coordinates"))?;
+    let mut warnings = Vec::new();
     if let (Some(expected), Some(actual)) = (system.cell, frame.cell()) {
-        if expected
+        let different = expected
             .vectors
             .iter()
             .flatten()
             .zip(actual.vectors.iter().flatten())
-            .any(|(left, right)| (left - right).abs() > 1.0e-9)
-        {
+            .any(|(left, right)| (left - right).abs() > 0.0);
+        let matches = expected
+            .vectors
+            .iter()
+            .flatten()
+            .zip(actual.vectors.iter().flatten())
+            .all(|(left, right)| (left - right).abs() <= CELL_MATCH_TOLERANCE_NM);
+        if !matches {
             return Err(MolError::invalid(
                 "GROMACS topology and coordinate cells disagree",
             ));
         }
+        if different {
+            warnings.push(
+                "topology and coordinate cells differ within file precision; using the topology cell"
+                    .to_owned(),
+            );
+        }
     }
-    let mut warnings = Vec::new();
     let mut frame = frame.clone();
+    if let Some(cell) = system.cell {
+        frame.set_cell(Some(cell))?;
+    }
+    let mut positions = frame.positions().to_vec();
+    system.topology.reconstruct_virtual_sites(&mut positions)?;
+    frame.set_positions(positions)?;
     if frame.cell().is_none() {
         if let Some(cell) = system.cell {
             frame.set_cell(Some(cell))?;
@@ -1230,6 +1914,7 @@ fn render_gro(path: &Path, system: &GromacsSystem) -> MolResult<Vec<String>> {
                     chain_id: chain.map(|chain| chain.name.clone()),
                     source_number: atom.source_number,
                     formal_charge: atom.formal_charge,
+                    canonical: None,
                 }
             })
             .collect(),
@@ -1283,25 +1968,7 @@ fn gro_token(value: &str, fallback: &str, width: usize) -> String {
 }
 
 fn atomic_number(element: &str) -> i64 {
-    match element {
-        "H" => 1,
-        "C" => 6,
-        "N" => 7,
-        "O" => 8,
-        "F" => 9,
-        "Na" => 11,
-        "Mg" => 12,
-        "P" => 15,
-        "S" => 16,
-        "Cl" => 17,
-        "K" => 19,
-        "Ca" => 20,
-        "Fe" => 26,
-        "Zn" => 30,
-        "Br" => 35,
-        "I" => 53,
-        _ => 0,
-    }
+    mol_core::atomic_number(element).map_or(0, i64::from)
 }
 
 fn combination_rule_number(rule: CombinationRule) -> u32 {
@@ -1314,6 +1981,67 @@ fn combination_rule_number(rule: CombinationRule) -> u32 {
 
 fn pair_index(first: usize, second: usize) -> (usize, usize) {
     (first.min(second), first.max(second))
+}
+
+fn is_hydrogen(atom: &mol_core::Atom) -> bool {
+    atom.element
+        .as_deref()
+        .is_some_and(|element| element.eq_ignore_ascii_case("H"))
+        || atom.name.to_ascii_uppercase().starts_with('H')
+        || atom
+            .mass
+            .is_some_and(|mass| (0.5..=1.5).contains(&mass.as_da()))
+}
+
+fn is_oxygen(atom: &mol_core::Atom) -> bool {
+    atom.element
+        .as_deref()
+        .is_some_and(|element| element.eq_ignore_ascii_case("O"))
+        || atom.name.to_ascii_uppercase().starts_with('O')
+        || atom
+            .mass
+            .is_some_and(|mass| (15.0..=17.5).contains(&mass.as_da()))
+}
+
+fn constraint_deviation_warning(system: &GromacsSystem) -> MolResult<Option<String>> {
+    if system.topology.constraints.is_empty() {
+        return Ok(None);
+    }
+    let frame = system
+        .coordinates
+        .as_ref()
+        .ok_or_else(|| MolError::invalid("GROMACS writer requires coordinates"))?;
+    let cell = frame.cell().or(system.cell.as_ref());
+    let position = |index: usize| {
+        let start = index * 3;
+        [
+            (frame.positions()[start] * 1000.0).round() / 1000.0,
+            (frame.positions()[start + 1] * 1000.0).round() / 1000.0,
+            (frame.positions()[start + 2] * 1000.0).round() / 1000.0,
+        ]
+    };
+    let mut maximum = 0.0_f64;
+    for constraint in &system.topology.constraints {
+        let first = position(constraint.atoms[0].index());
+        let second = position(constraint.atoms[1].index());
+        let mut displacement = [
+            second[0] - first[0],
+            second[1] - first[1],
+            second[2] - first[2],
+        ];
+        if let Some(cell) = cell {
+            displacement = cell.minimum_image(displacement)?;
+        }
+        let distance = displacement
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+        maximum = maximum.max((distance - constraint.distance.as_nm()).abs());
+    }
+    Ok(Some(format!(
+        "maximum constraint length deviation before solving: {maximum:.6} nm"
+    )))
 }
 
 fn angle_key(atoms: [usize; 3]) -> [usize; 3] {

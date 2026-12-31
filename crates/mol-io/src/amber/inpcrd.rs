@@ -1,9 +1,11 @@
 use std::fs;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use mol_core::{Diagnostic, DiagnosticCode, Frame, MolError, MolResult, Time};
 
 use super::{cell_from_lengths_angles, AmberReadOptions};
+use crate::{NetcdfReader, ReadStatus, TrajectoryReader};
 
 const FIELD_WIDTH: usize = 12;
 const VELOCITY_TO_NM_PER_PS: f64 = 20.455 * 0.1;
@@ -30,6 +32,9 @@ pub(crate) fn read_path(
             "AMBER inpcrd {} exceeds the size limit",
             path.display()
         )));
+    }
+    if is_netcdf(path)? {
+        return read_netcdf(path, expected_atoms, &options);
     }
     let text = fs::read_to_string(path).map_err(|error| {
         MolError::invalid(format!(
@@ -202,6 +207,57 @@ pub(crate) fn read_path(
     frame.set_cell(cell)?;
     frame.set_time(time)?;
     Ok(AmberCoordinates { frame, title })
+}
+
+fn open(path: &Path) -> MolResult<fs::File> {
+    fs::File::open(path).map_err(|error| {
+        MolError::invalid(format!(
+            "cannot read AMBER inpcrd {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+/// AMBER writes NetCDF restart files by default, often under the same names as
+/// text files.
+fn is_netcdf(path: &Path) -> MolResult<bool> {
+    let mut magic = Vec::new();
+    open(path)?
+        .take(3)
+        .read_to_end(&mut magic)
+        .map_err(|error| MolError::io(error.to_string()))?;
+    Ok(magic == b"CDF")
+}
+
+fn read_netcdf(
+    path: &Path,
+    expected_atoms: Option<usize>,
+    options: &AmberReadOptions,
+) -> MolResult<AmberCoordinates> {
+    let at_path = |message: String| MolError::at_path(path.display().to_string(), message);
+    let mut reader = NetcdfReader::new(BufReader::new(open(path)?))?;
+    if reader.frame_count() != 1 {
+        return Err(at_path(format!(
+            "expected one set of coordinates, found {} frames",
+            reader.frame_count()
+        )));
+    }
+    let mut frame = Frame::empty();
+    if reader.read_into(&mut frame)? != ReadStatus::Ready {
+        return Err(at_path("AMBER NetCDF restart file is truncated".to_owned()));
+    }
+    let atoms = frame.particle_count();
+    if atoms == 0 || atoms > options.max_atoms || expected_atoms.is_some_and(|count| count != atoms)
+    {
+        return Err(at_path(format!(
+            "AMBER NetCDF restart file has {atoms} atoms; expected {}",
+            expected_atoms.map_or_else(|| format!("1 to {}", options.max_atoms), |n| n.to_string())
+        )));
+    }
+    Ok(AmberCoordinates {
+        frame,
+        title: reader.title().to_owned(),
+    })
 }
 
 fn parse_fixed_floats(

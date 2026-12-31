@@ -169,7 +169,7 @@ fn reads_inpcrd_coordinates_velocities_time_and_box() {
 }
 
 #[test]
-fn system_reader_checks_atom_counts_and_box_agreement() {
+fn system_reader_checks_atom_counts_and_takes_the_coordinate_box() {
     let system = AmberSystemReader::read_paths(
         fixture("chain.prmtop"),
         fixture("chain.inpcrd"),
@@ -198,11 +198,11 @@ fn system_reader_checks_atom_counts_and_box_agreement() {
     )
     .is_err());
 
-    let bad_box = temp.path().join("bad-box.inpcrd");
+    let new_box = temp.path().join("new-box.inpcrd");
     fs::write(
-        &bad_box,
+        &new_box,
         concat!(
-            "bad box\n",
+            "new box\n",
             "    4  0.5000000\n",
             "   0.0000000   0.0000000   0.0000000   1.5400000   0.0000000   0.0000000\n",
             "   2.2000000   1.2000000   0.0000000   2.8000000   1.8000000   0.5000000\n",
@@ -210,12 +210,24 @@ fn system_reader_checks_atom_counts_and_box_agreement() {
         ),
     )
     .unwrap();
-    assert!(AmberSystemReader::read_paths(
+    // Constant-pressure runs leave the prmtop box behind; AMBER starts from the
+    // coordinate file.
+    let system = AmberSystemReader::read_paths(
         fixture("chain.prmtop"),
-        bad_box,
-        AmberReadOptions::default()
+        new_box,
+        AmberReadOptions::default(),
     )
-    .is_err());
+    .unwrap();
+    assert!((system.topology.cell.unwrap().vectors[0][0] - 2.1).abs() < 1e-12);
+    assert_eq!(
+        system.topology.cell.as_ref(),
+        system.coordinates.frame.cell()
+    );
+    assert!(system
+        .topology
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("using the inpcrd cell")));
 }
 
 #[test]
@@ -591,9 +603,59 @@ fn topology_writer_rejects_unrepresentable_ir() {
         )
         .unwrap();
     let temp = tempfile::tempdir().unwrap();
-    assert!(
-        AmberTopologyWriter::write_path(temp.path().join("constraint.prmtop"), &topology).is_err()
+    let constraint_path = temp.path().join("constraint.prmtop");
+    let summary =
+        AmberTopologyWriter::write_path_with_summary(&constraint_path, &topology).unwrap();
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("ntc/ntf")));
+    let rewritten =
+        AmberTopologyReader::read_path(&constraint_path, AmberReadOptions::default()).unwrap();
+    assert!(rewritten.topology.constraints.is_empty());
+    assert_eq!(
+        rewritten.topology.bonds.len(),
+        topology.topology.bonds.len()
     );
+    let equilibrium = rewritten
+        .hamiltonian
+        .terms
+        .iter()
+        .find_map(|term| match term {
+            PotentialTerm::BondHarmonic {
+                atoms, equilibrium, ..
+            } if *atoms == [AtomId::from_raw(0), AtomId::from_raw(1)] => Some(*equilibrium),
+            _ => None,
+        })
+        .unwrap();
+    assert!((equilibrium.as_nm() - 0.15).abs() < 1.0e-12);
+
+    let mut topology = read_topology();
+    topology
+        .topology
+        .add_constraint(
+            AtomId::from_raw(0),
+            AtomId::from_raw(2),
+            mol_core::Length::new(0.14),
+        )
+        .unwrap();
+    topology
+        .topology
+        .add_constraint(
+            AtomId::from_raw(1),
+            AtomId::from_raw(3),
+            mol_core::Length::new(0.15),
+        )
+        .unwrap();
+    let summary = AmberTopologyWriter::write_path_with_summary(
+        temp.path().join("constraint-loss.prmtop"),
+        &topology,
+    )
+    .unwrap();
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("zero placeholders")));
 
     let mut topology = read_topology();
     topology.structure.bonds[0].order = mol_core::BondOrder::Double;
@@ -699,4 +761,224 @@ fn reads_and_rewrites_a_solvated_topology_beyond_the_old_pair_limit() {
     let written = rewritten.topology.hamiltonian.pairwise.as_ref().unwrap();
     assert_eq!(written.excluded, pairwise.excluded);
     assert_eq!(written.type_indexes, pairwise.type_indexes);
+}
+
+#[test]
+fn system_reader_uses_prmtop_cell_within_file_precision() {
+    let temp = tempfile::tempdir().unwrap();
+    let coordinates = temp.path().join("rounded.inpcrd");
+    let text = fs::read_to_string(fixture("chain.inpcrd")).unwrap();
+    let rounded = text.replacen("  20.0000000", "  20.0003000", 1);
+    assert_ne!(rounded, text);
+    fs::write(&coordinates, rounded).unwrap();
+    let system = AmberSystemReader::read_paths(
+        fixture("chain.prmtop"),
+        &coordinates,
+        AmberReadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        system.topology.cell,
+        system.coordinates.frame.cell().copied()
+    );
+    assert_eq!(system.topology.cell.unwrap().vectors[0][0], 2.0);
+    assert!(system
+        .topology
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("using the prmtop cell")));
+}
+
+#[test]
+fn system_writer_omits_unrepresentable_chain_labels() {
+    let mut system = AmberSystemReader::read_paths(
+        fixture("chain.prmtop"),
+        fixture("chain.inpcrd"),
+        AmberReadOptions::default(),
+    )
+    .unwrap();
+    system.topology.structure.chains[0].name = "LONG_CHAIN_NAME".to_owned();
+    system.topology.structure.chains[0].source_id = Some("amber-0-LONG_CHAIN_NAME".to_owned());
+    let temp = tempfile::tempdir().unwrap();
+    let topology = temp.path().join("long-chain.prmtop");
+    let coordinates = temp.path().join("long-chain.inpcrd");
+    let summary =
+        AmberSystemWriter::write_paths_with_summary(&topology, &coordinates, &system).unwrap();
+    assert!(!fs::read_to_string(&topology)
+        .unwrap()
+        .contains("%FLAG RESIDUE_CHAINID"));
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("RESIDUE_CHAINID omitted")));
+}
+
+#[test]
+fn virtual_site_write_warning_is_counted_once() {
+    let system = AmberSystemReader::read_paths(
+        fixture("opc-box.prmtop"),
+        fixture("opc-box.inpcrd"),
+        AmberReadOptions::default(),
+    )
+    .unwrap();
+    assert!(system.topology.topology.virtual_sites.len() > 1);
+    let temp = tempfile::tempdir().unwrap();
+    let summary = AmberSystemWriter::write_paths_with_summary(
+        temp.path().join("opc.prmtop"),
+        temp.path().join("opc.inpcrd"),
+        &system,
+    )
+    .unwrap();
+    let warnings = summary
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("AMBER virtual site"))
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains(&system.topology.topology.virtual_sites.len().to_string()));
+}
+
+/// Removes bonds between hydrogens, which topology files give to water, and
+/// returns their atoms and lengths.
+fn remove_hydrogen_pairs(system: &mut mol_io::AmberSystem) -> Vec<([AtomId; 2], f64)> {
+    let hydrogen = |structure: &mol_core::Structure, atom: mol_core::AtomId| {
+        structure.atoms[atom.index()].element.as_deref() == Some("H")
+    };
+    let mut hydrogen_pairs = Vec::new();
+    let data = &mut system.topology;
+    let structure = data.structure.clone();
+    data.hamiltonian.terms.retain(|term| match term {
+        mol_model::PotentialTerm::BondHarmonic {
+            atoms, equilibrium, ..
+        } if atoms.iter().all(|atom| hydrogen(&structure, *atom)) => {
+            hydrogen_pairs.push((*atoms, equilibrium.as_nm()));
+            false
+        }
+        _ => true,
+    });
+    assert!(!hydrogen_pairs.is_empty());
+    data.structure.bonds.retain(|bond| {
+        ![bond.first, bond.second]
+            .iter()
+            .all(|atom| hydrogen(&structure, *atom))
+    });
+    data.topology
+        .bonds
+        .retain(|bond| !bond.atoms.iter().all(|atom| hydrogen(&structure, *atom)));
+    for (index, bond) in data.structure.bonds.iter_mut().enumerate() {
+        bond.id = mol_core::BondId::from_index(index).unwrap();
+    }
+    for (index, bond) in data.topology.bonds.iter_mut().enumerate() {
+        bond.id = mol_model::BondTermId::from_index(index).unwrap();
+    }
+    hydrogen_pairs
+}
+
+/// Residue templates hold no H-H bond, so the shape of a rigid water comes from a
+/// constraint or from the angle term. OPC and TIP4P water differ in it.
+#[test]
+fn virtual_site_distance_follows_the_water_model() {
+    let source = AmberSystemReader::read_paths(
+        fixture("opc-box.prmtop"),
+        fixture("opc-box.inpcrd"),
+        AmberReadOptions::default(),
+    )
+    .unwrap();
+    let mut system = source.clone();
+    let hydrogen_pairs = remove_hydrogen_pairs(&mut system);
+
+    let mut constrained = system.clone();
+    let mut angled = system.clone();
+    for (atoms, distance) in &hydrogen_pairs {
+        constrained
+            .topology
+            .topology
+            .add_constraint(atoms[0], atoms[1], mol_core::Length::new(*distance))
+            .unwrap();
+        // Each water lists O, H1, H2, EP.
+        let oxygen = mol_core::AtomId::from_index(atoms[0].index().min(atoms[1].index()) - 1);
+        let chain = [atoms[0], oxygen.unwrap(), atoms[1]];
+        angled.topology.topology.add_angle(chain).unwrap();
+        angled
+            .topology
+            .hamiltonian
+            .terms
+            .push(mol_model::PotentialTerm::AngleHarmonic {
+                atoms: chain,
+                force_constant_kj_per_mol_rad2: 628.02,
+                equilibrium: mol_core::Angle::new(1.8081424254418306),
+                source: "OPC".to_owned(),
+            });
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let write = |name: &str, system: &mol_io::AmberSystem| {
+        let paths = [
+            temp.path().join(format!("{name}.prmtop")),
+            temp.path().join(format!("{name}.inpcrd")),
+        ];
+        let summary =
+            AmberSystemWriter::write_paths_with_summary(&paths[0], &paths[1], system).unwrap();
+        let assumed = summary
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("104.52 degrees was assumed"));
+        let text = std::fs::read_to_string(&paths[0]).unwrap();
+        let start = text.find("%FLAG BOND_EQUIL_VALUE").unwrap();
+        let lengths = text[start..]
+            .lines()
+            .skip(2)
+            .take_while(|line| !line.starts_with('%'))
+            .flat_map(str::split_whitespace)
+            .map(|value| value.parse::<f64>().unwrap())
+            .collect::<Vec<_>>();
+        (lengths, assumed)
+    };
+    // From frcmod.opc.
+    let has_site_distance = |lengths: &[f64]| {
+        lengths
+            .iter()
+            .any(|length| (length - 0.15939833).abs() < 1.0e-7)
+    };
+    for (name, system) in [("constrained", &constrained), ("angled", &angled)] {
+        let (lengths, assumed) = write(name, system);
+        assert!(
+            !assumed && has_site_distance(&lengths),
+            "{name}: {lengths:?}"
+        );
+    }
+    let (lengths, assumed) = write("neither", &system);
+    assert!(assumed && !has_site_distance(&lengths));
+}
+
+/// Without its angle term, a rigid water keeps its shape only through the H-H
+/// distance, so that constraint must reach the file.
+#[test]
+fn hydrogen_hydrogen_constraints_become_bonds() {
+    let source = AmberSystemReader::read_paths(
+        fixture("solvated.prmtop"),
+        fixture("solvated.inpcrd"),
+        AmberReadOptions::default(),
+    )
+    .unwrap();
+    let mut system = source.clone();
+    let pairs = remove_hydrogen_pairs(&mut system);
+    for (atoms, distance) in &pairs {
+        system
+            .topology
+            .topology
+            .add_constraint(atoms[0], atoms[1], mol_core::Length::new(*distance))
+            .unwrap();
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let paths = [temp.path().join("w.prmtop"), temp.path().join("w.inpcrd")];
+    AmberSystemWriter::write_paths(&paths[0], &paths[1], &system).unwrap();
+    let mut read =
+        AmberSystemReader::read_paths(&paths[0], &paths[1], AmberReadOptions::default()).unwrap();
+    let written = remove_hydrogen_pairs(&mut read);
+    assert_eq!(written.len(), pairs.len());
+    for ((atoms, distance), (written_atoms, written_distance)) in pairs.iter().zip(&written) {
+        assert_eq!(atoms, written_atoms);
+        assert!((distance - written_distance).abs() < 1.0e-9);
+    }
 }

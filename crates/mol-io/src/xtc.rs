@@ -440,7 +440,7 @@ impl<R: Read> TrajectoryReader for XtcReader<R> {
         if self.terminated {
             return Ok(ReadStatus::End);
         }
-        let result = self.read_frame(frame);
+        let result = self.read_frame(Some(frame));
         match result {
             Ok(status) => Ok(status),
             Err(MolError::Diagnostic { diagnostic })
@@ -459,13 +459,34 @@ impl<R: Read> TrajectoryReader for XtcReader<R> {
         }
     }
 
+    fn skip_frames(&mut self, count: u64) -> MolResult<u64> {
+        for skipped in 0..count {
+            if self.terminated {
+                return Ok(skipped);
+            }
+            match self.read_frame(None) {
+                Ok(ReadStatus::Ready) => {}
+                Ok(_) => return Ok(skipped),
+                Err(error) => {
+                    self.terminated = true;
+                    if let MolError::Diagnostic { diagnostic } = &error {
+                        self.diagnostic = Some((**diagnostic).clone());
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(count)
+    }
+
     fn last_diagnostic(&self) -> Option<&Diagnostic> {
         self.diagnostic.as_ref()
     }
 }
 
 impl<R: Read> XtcReader<R> {
-    fn read_frame(&mut self, frame: &mut Frame) -> MolResult<ReadStatus> {
+    /// Without a frame, the coordinates are read but not decompressed.
+    fn read_frame(&mut self, frame: Option<&mut Frame>) -> MolResult<ReadStatus> {
         let mut magic_bytes = [0_u8; 4];
         if !self.read_bytes(&mut magic_bytes, true)? {
             return Ok(ReadStatus::End);
@@ -561,22 +582,28 @@ impl<R: Read> XtcReader<R> {
                 .ok_or_else(|| self.invalid("XTC opaque length overflow"))?;
             let mut opaque = vec![0_u8; padded];
             self.read_bytes(&mut opaque, false)?;
-            decode_coordinates(
-                &opaque[..byte_count],
-                natoms,
-                precision,
-                minint,
-                maxint,
-                smallidx as usize,
-            )?
+            if frame.is_some() {
+                decode_coordinates(
+                    &opaque[..byte_count],
+                    natoms,
+                    precision,
+                    minint,
+                    maxint,
+                    smallidx as usize,
+                )?
+            } else {
+                Vec::new()
+            }
         };
-        frame.clear_optional_fields();
-        frame
-            .set_positions(positions)
-            .map_err(|error| self.invalid(error.to_string()))?;
-        frame.set_step(Some(i64::from(step)));
-        frame.set_time(Some(time))?;
-        frame.set_cell(cell)?;
+        if let Some(frame) = frame {
+            frame.clear_optional_fields();
+            frame
+                .set_positions(positions)
+                .map_err(|error| self.invalid(error.to_string()))?;
+            frame.set_step(Some(i64::from(step)));
+            frame.set_time(Some(time))?;
+            frame.set_cell(cell)?;
+        }
         self.expected_particles.get_or_insert(natoms);
         self.frame_index += 1;
         self.diagnostic = None;

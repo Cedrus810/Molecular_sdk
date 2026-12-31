@@ -6,13 +6,13 @@ mod writer;
 
 use std::path::Path;
 
-use mol_core::{Cell, MolResult, Periodicity};
+use mol_core::{Cell, MolResult, Periodicity, CELL_MATCH_TOLERANCE_NM};
 
 use self::prmtop::AmberTopologyData;
 
 pub use inpcrd::AmberCoordinates;
 pub use prmtop::AmberTopologyData as AmberTopology;
-pub use writer::{AmberInpcrdWriter, AmberSystemWriter, AmberTopologyWriter};
+pub use writer::{AmberInpcrdWriter, AmberSystemWriter, AmberTopologyWriter, AmberWriteSummary};
 
 #[derive(Debug, Clone)]
 pub struct AmberReadOptions {
@@ -74,23 +74,39 @@ impl AmberSystemReader {
         options: AmberReadOptions,
     ) -> MolResult<AmberSystem> {
         let mut topology = AmberTopologyReader::read_path(topology_path, options.clone())?;
-        let coordinates = AmberInpcrdReader::read_path(
+        let mut coordinates = AmberInpcrdReader::read_path(
             coordinate_path,
             Some(topology.structure.atoms.len()),
             options,
         )?;
         if let Some(coordinate_cell) = coordinates.frame.cell() {
             if let Some(topology_cell) = topology.cell {
+                let different = topology_cell
+                    .vectors
+                    .iter()
+                    .flatten()
+                    .zip(coordinate_cell.vectors.iter().flatten())
+                    .any(|(left, right)| (left - right).abs() > 0.0);
                 let matches = topology_cell
                     .vectors
                     .iter()
                     .flatten()
                     .zip(coordinate_cell.vectors.iter().flatten())
-                    .all(|(left, right)| (left - right).abs() <= 1.0e-9);
+                    .all(|(left, right)| (left - right).abs() <= CELL_MATCH_TOLERANCE_NM);
                 if !matches {
-                    return Err(mol_core::MolError::invalid(
-                        "AMBER prmtop and inpcrd box vectors disagree",
-                    ));
+                    // Constant-pressure runs change the box but not the prmtop, and
+                    // AMBER itself starts from the coordinate file.
+                    topology.cell = Some(*coordinate_cell);
+                    topology.warnings.push(
+                        "prmtop and inpcrd cells differ; using the inpcrd cell, as AMBER does"
+                            .to_owned(),
+                    );
+                } else if different {
+                    coordinates.frame.set_cell(Some(topology_cell))?;
+                    topology.warnings.push(
+                        "prmtop and inpcrd cells differ within file precision; using the prmtop cell"
+                            .to_owned(),
+                    );
                 }
             } else {
                 topology.cell = Some(*coordinate_cell);
@@ -104,10 +120,9 @@ impl AmberSystemReader {
     }
 }
 
-pub(crate) fn cell_from_lengths_angles(
-    lengths_nm: [f64; 3],
-    angles_rad: [f64; 3],
-) -> MolResult<Cell> {
+/// Builds a periodic cell with `a` along x and `b` in the xy plane, from lengths
+/// in nm and angles in radians.
+pub fn cell_from_lengths_angles(lengths_nm: [f64; 3], angles_rad: [f64; 3]) -> MolResult<Cell> {
     if lengths_nm
         .iter()
         .any(|value| !value.is_finite() || *value <= 0.0)
@@ -116,16 +131,14 @@ pub(crate) fn cell_from_lengths_angles(
             .any(|value| !value.is_finite() || *value <= 0.0 || *value >= std::f64::consts::PI)
     {
         return Err(mol_core::MolError::invalid(
-            "AMBER box lengths and angles are invalid",
+            "box lengths and angles are invalid",
         ));
     }
     let [a, b, c] = lengths_nm;
     let [alpha, beta, gamma] = angles_rad;
     let sin_gamma = gamma.sin();
     if sin_gamma.abs() <= 1.0e-12 {
-        return Err(mol_core::MolError::invalid(
-            "AMBER box gamma angle is degenerate",
-        ));
+        return Err(mol_core::MolError::invalid("box gamma angle is degenerate"));
     }
     let bx = b * gamma.cos();
     let by = b * sin_gamma;
@@ -151,7 +164,7 @@ pub(crate) fn cell_from_lengths_angles(
     let tolerance = 1.0e-12 * c * c;
     if cz_squared <= tolerance {
         return Err(mol_core::MolError::invalid(
-            "AMBER box lengths and angles produce a singular cell",
+            "box lengths and angles produce a singular cell",
         ));
     }
     Cell::new(

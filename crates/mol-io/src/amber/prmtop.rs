@@ -7,9 +7,9 @@ use mol_core::{
     NewAtom, Structure, StructureBuilder,
 };
 use mol_model::{
-    BoundaryCondition, CombinationRule, DihedralKind, ForceSwitch, Hamiltonian, LjParameters,
-    LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PotentialSwitch, PotentialTerm,
-    SimulationSettings, Topology, TopologyBuilder,
+    BoundaryCondition, CmapGrid, CombinationRule, DihedralKind, ForceSwitch, Hamiltonian,
+    LjParameters, LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PotentialSwitch,
+    PotentialTerm, SimulationSettings, Topology, TopologyBuilder,
 };
 
 use super::AmberReadOptions;
@@ -158,6 +158,19 @@ fn parse_format(path: &Path, line: usize, text: &str) -> MolResult<FormatSpec> {
         .strip_prefix('(')
         .and_then(|value| value.strip_suffix(')'))
         .ok_or_else(|| error(path, line, "invalid AMBER FORMAT"))?;
+    if inner.contains(',') {
+        // Mixed records such as FORCE_FIELD_TYPE (i2,a78) are kept as text.
+        return Ok(FormatSpec {
+            count: 1,
+            width: 80,
+            kind: FormatKind::String,
+        });
+    }
+    // CHAMBER writes 8(F9.5) for 8F9.5.
+    let ungrouped = inner
+        .strip_suffix(')')
+        .map(|value| value.replacen('(', "", 1));
+    let inner = ungrouped.as_deref().unwrap_or(inner);
     let mut chars = inner.chars().peekable();
     let mut count_text = String::new();
     while chars.peek().is_some_and(|value| value.is_ascii_digit()) {
@@ -224,26 +237,12 @@ fn materialize(
     flags: HashMap<String, FlagSection>,
     options: AmberReadOptions,
 ) -> MolResult<AmberTopologyData> {
-    for unsupported in [
-        "CTITLE",
-        "CMAP_COUNT",
-        "CMAP_RESOLUTION",
-        "CMAP_INDEX",
-        "LENNARD_JONES_CCOEF",
-        "LENNARD_JONES_14_ACOEF",
-        "LENNARD_JONES_14_BCOEF",
-        "LENNARD_JONES_14_CCOEF",
-    ] {
+    for unsupported in ["LENNARD_JONES_CCOEF", "LENNARD_JONES_14_CCOEF"] {
         if flags.contains_key(unsupported) {
             return Err(MolError::unsupported(format!(
                 "AMBER FLAG {unsupported} is outside the declared subset"
             )));
         }
-    }
-    if flags.keys().any(|name| name.starts_with("CMAP_PARAMETER_")) {
-        return Err(MolError::unsupported(
-            "AMBER CMAP parameters are outside the declared subset",
-        ));
     }
 
     let pointers = parse_ints_range(path, section(&flags, "POINTERS")?, 31, 32)?;
@@ -266,7 +265,7 @@ fn materialize(
     let nphb = pointer(&pointers, 19, "NPHB")?;
     let ifpert = pointer(&pointers, 20, "IFPERT")?;
     let ifbox = pointer(&pointers, 27, "IFBOX")?;
-    let numextra = pointer(&pointers, 30, "NUMEXTRA")?;
+    let _numextra = pointer(&pointers, 30, "NUMEXTRA")?;
     let ncopy = pointers.get(31).copied().unwrap_or(1);
     if natom == 0 || ntypes == 0 || nres == 0 {
         return Err(MolError::invalid(
@@ -284,9 +283,9 @@ fn materialize(
             "AMBER atom count exceeds the AtomId range",
         ));
     }
-    if ifpert != 0 || numextra != 0 || ncopy != 1 || nphb != 0 {
+    if ifpert != 0 || ncopy != 1 || nphb != 0 {
         return Err(MolError::unsupported(
-            "AMBER perturbation, extra points, multiple copies, and 10-12 pairs are outside the declared subset",
+            "AMBER perturbation, multiple copies, and 10-12 pairs are outside the declared subset",
         ));
     }
     if nbona != mbona || ntheta != mtheta || nphia != mphia {
@@ -324,16 +323,19 @@ fn materialize(
     let dihedral_periodicities =
         parse_integral(path, section(&flags, "DIHEDRAL_PERIODICITY")?, nptra)?;
     let dihedral_phases = parse_floats(path, section(&flags, "DIHEDRAL_PHASE")?, nptra)?;
+    // CHARMM does not scale 1-4 interactions; it has separate LJ parameters.
+    let chamber = flags.contains_key("CTITLE") || flags.contains_key("FORCE_FIELD_TYPE");
+    let (default_scee, default_scnb) = if chamber { (1.0, 1.0) } else { (1.2, 2.0) };
     let scee = flags
         .get("SCEE_SCALE_FACTOR")
         .map(|section| parse_floats(path, section, nptra))
         .transpose()?
-        .unwrap_or_else(|| vec![1.2; nptra]);
+        .unwrap_or_else(|| vec![default_scee; nptra]);
     let scnb = flags
         .get("SCNB_SCALE_FACTOR")
         .map(|section| parse_floats(path, section, nptra))
         .transpose()?
-        .unwrap_or_else(|| vec![2.0; nptra]);
+        .unwrap_or_else(|| vec![default_scnb; nptra]);
 
     let bonds_h = parse_ints(path, section(&flags, "BONDS_INC_HYDROGEN")?, nbonh * 3)?;
     let bonds_a = parse_ints(path, section(&flags, "BONDS_WITHOUT_HYDROGEN")?, mbona * 3)?;
@@ -366,11 +368,33 @@ fn materialize(
         section(&flags, "LENNARD_JONES_BCOEF")?,
         ntypes * (ntypes + 1) / 2,
     )?;
+    let lj14_a = flags
+        .get("LENNARD_JONES_14_ACOEF")
+        .map(|section| parse_floats(path, section, ntypes * (ntypes + 1) / 2))
+        .transpose()?;
+    let lj14_b = flags
+        .get("LENNARD_JONES_14_BCOEF")
+        .map(|section| parse_floats(path, section, ntypes * (ntypes + 1) / 2))
+        .transpose()?;
+    if lj14_a.is_some() != lj14_b.is_some() {
+        return Err(MolError::invalid(
+            "AMBER LENNARD_JONES_14_ACOEF and LENNARD_JONES_14_BCOEF must appear together",
+        ));
+    }
     for (a, b) in lj_a.iter().zip(&lj_b) {
         if !(*a == 0.0 && *b == 0.0) && (*a <= 0.0 || *b <= 0.0) {
             return Err(MolError::invalid(
                 "AMBER Lennard-Jones A/B coefficients must both be positive or both zero",
             ));
+        }
+    }
+    if let (Some(a), Some(b)) = (&lj14_a, &lj14_b) {
+        for (a, b) in a.iter().zip(b) {
+            if !(*a == 0.0 && *b == 0.0) && (*a <= 0.0 || *b <= 0.0) {
+                return Err(MolError::invalid(
+                    "AMBER 1-4 Lennard-Jones A/B coefficients must both be positive or both zero",
+                ));
+            }
         }
     }
 
@@ -435,8 +459,10 @@ fn materialize(
         if atom_names[atom_index].trim().is_empty() {
             return Err(MolError::invalid("AMBER atom names must not be empty"));
         }
-        if masses[atom_index] <= 0.0 {
-            return Err(MolError::invalid("AMBER atom masses must be positive"));
+        if masses[atom_index] < 0.0 || !masses[atom_index].is_finite() {
+            return Err(MolError::invalid(
+                "AMBER atom masses must be nonnegative and finite",
+            ));
         }
         let type_index = usize::try_from(atom_type_indexes[atom_index])
             .map_err(|_| MolError::invalid("AMBER atom type index is too large"))?;
@@ -461,6 +487,8 @@ fn materialize(
 
     let mut topology = TopologyBuilder::new();
     let mut terms = Vec::new();
+    let mut extra_point_bonds = Vec::new();
+    let mut ordinary_bonds = Vec::new();
     for (atoms, source) in [
         (bonds_h, "BONDS_INC_HYDROGEN"),
         (bonds_a, "BONDS_WITHOUT_HYDROGEN"),
@@ -471,8 +499,14 @@ fn materialize(
             let type_index = parameter_index(chunk[2], numbnd)?;
             let first = atom_id(first)?;
             let second = atom_id(second)?;
+            if atom_types[first.index()].trim() == "EP" || atom_types[second.index()].trim() == "EP"
+            {
+                extra_point_bonds.push((first, second, bond_lengths[type_index] * ANGSTROM_TO_NM));
+                continue;
+            }
             structure.add_bond(first, second, BondOrder::Single)?;
             topology.add_bond(first, second)?;
+            ordinary_bonds.push((first, second, bond_lengths[type_index] * ANGSTROM_TO_NM));
             push_term(
                 &mut terms,
                 PotentialTerm::BondHarmonic {
@@ -513,6 +547,8 @@ fn materialize(
             )?;
         }
     }
+
+    read_charmm_urey_bradley(path, &flags, natom, &topology, &mut terms, &options)?;
 
     let mut dihedral_geometry = HashSet::new();
     let mut exception_scales = HashMap::<(usize, usize), (f64, f64)>::new();
@@ -604,6 +640,14 @@ fn materialize(
         }
     }
 
+    for atoms in read_charmm_impropers(path, &flags, natom, &mut terms, &options)? {
+        if dihedral_geometry.insert((atoms, DihedralKind::Improper)) {
+            topology.add_dihedral(atoms, DihedralKind::Improper)?;
+        }
+    }
+
+    let cmap_grids = read_cmap(path, &flags, natom, &mut terms, &options)?;
+
     let mut exclusions = HashSet::new();
     let mut adjacency = vec![Vec::new(); natom];
     for bond in &structure.bonds {
@@ -611,6 +655,11 @@ fn materialize(
         exclusions.insert(key);
         adjacency[bond.first.index()].push(bond.second.index());
         adjacency[bond.second.index()].push(bond.first.index());
+    }
+    for (first, second, _) in &extra_point_bonds {
+        exclusions.insert(pair_key(first.index(), second.index()));
+        adjacency[first.index()].push(second.index());
+        adjacency[second.index()].push(first.index());
     }
     for neighbors in &adjacency {
         for first in neighbors {
@@ -654,6 +703,74 @@ fn materialize(
 
     let mut warnings = Vec::new();
     let cell = parse_box(path, &flags, ifbox, &mut warnings)?;
+    let extra_points = extra_point_bonds
+        .iter()
+        .map(|(first, second, _)| {
+            if atom_types[first.index()].trim() == "EP" {
+                Ok((*first, *second))
+            } else {
+                Ok((*second, *first))
+            }
+        })
+        .collect::<MolResult<Vec<_>>>()?;
+    for (site, oxygen) in extra_points {
+        let hydrogens = adjacency[oxygen.index()]
+            .iter()
+            .copied()
+            .filter(|atom| {
+                *atom != site.index()
+                    && structure.atoms[*atom]
+                        .name
+                        .to_ascii_uppercase()
+                        .starts_with('H')
+            })
+            .collect::<Vec<_>>();
+        if hydrogens.len() != 2 {
+            return Err(MolError::unsupported(
+                "AMBER extra points currently require one oxygen and two hydrogen parents",
+            ));
+        }
+        let length_oh = ordinary_bonds
+            .iter()
+            .filter_map(|(first, second, length)| {
+                ((pair_key(first.index(), second.index())
+                    == pair_key(oxygen.index(), hydrogens[0]))
+                    || (pair_key(first.index(), second.index())
+                        == pair_key(oxygen.index(), hydrogens[1])))
+                .then_some(*length)
+            })
+            .next()
+            .ok_or_else(|| MolError::invalid("AMBER extra point requires O-H bond lengths"))?;
+        let length_hh = ordinary_bonds
+            .iter()
+            .chain(extra_point_bonds.iter())
+            .find_map(|(first, second, length)| {
+                (pair_key(first.index(), second.index()) == pair_key(hydrogens[0], hydrogens[1]))
+                    .then_some(*length)
+            })
+            .unwrap_or_else(|| 2.0 * length_oh * (104.52_f64.to_radians() / 2.0).sin());
+        let length_site = extra_point_bonds
+            .iter()
+            .find_map(|(first, second, length)| {
+                (pair_key(first.index(), second.index()) == pair_key(site.index(), oxygen.index()))
+                    .then_some(*length)
+            })
+            .ok_or_else(|| MolError::invalid("AMBER extra point requires an EP-O bond length"))?;
+        let denominator = (length_oh * length_oh - 0.25 * length_hh * length_hh).sqrt();
+        if denominator <= 0.0 {
+            return Err(MolError::invalid(
+                "AMBER extra-point water geometry is degenerate",
+            ));
+        }
+        let weight_h = length_site / denominator;
+        topology.add_virtual_site_with_geometry(
+            site,
+            vec![oxygen, atom_id(hydrogens[0])?, atom_id(hydrogens[1])?],
+            mol_model::VirtualSiteGeometry::Linear {
+                weights: vec![1.0 - weight_h, weight_h / 2.0, weight_h / 2.0],
+            },
+        )?;
+    }
     let charges = charges
         .into_iter()
         .map(|charge| charge / AMBER_CHARGE_SCALE)
@@ -673,8 +790,8 @@ fn materialize(
             second_type,
             ntypes,
             &nonbonded_index,
-            &lj_a,
-            &lj_b,
+            lj14_a.as_deref().unwrap_or(&lj_a),
+            lj14_b.as_deref().unwrap_or(&lj_b),
         )?;
         let first = atom_id(first)?;
         let second = atom_id(second)?;
@@ -770,6 +887,8 @@ fn materialize(
     };
     let hamiltonian = Hamiltonian {
         terms,
+        cmap_grids,
+        torsion_tables: Vec::new(),
         pairwise: Some(pairwise),
         nonbonded: NonbondedRules {
             combination_rule: CombinationRule::LorentzBerthelot,
@@ -788,6 +907,7 @@ fn materialize(
             },
             long_range_electrostatics: LongRangeElectrostatics::Unknown,
             cutoff: None,
+            pme: None,
             force_switch: ForceSwitch::None,
             lj_potential_switch: PotentialSwitch::None,
             coulomb_potential_switch: PotentialSwitch::None,
@@ -811,6 +931,249 @@ fn materialize(
         warnings,
         source_files: vec![path.display().to_string()],
     })
+}
+
+fn table_count(value: i64, name: &str) -> MolResult<usize> {
+    usize::try_from(value)
+        .map_err(|_| MolError::invalid(format!("AMBER {name} must be nonnegative")))
+}
+
+/// One-based atom number, as CHAMBER sections and CMAP use.
+fn numbered_atom(value: i64, atom_count: usize, name: &str) -> MolResult<AtomId> {
+    usize::try_from(value)
+        .ok()
+        .filter(|atom| (1..=atom_count).contains(atom))
+        .ok_or_else(|| MolError::invalid(format!("AMBER {name} atom index is out of bounds")))
+        .and_then(|atom| atom_id(atom - 1))
+}
+
+/// Reads the CHAMBER 1-3 springs. The file names only the two end atoms; the
+/// middle one comes from the angle with the same ends.
+fn read_charmm_urey_bradley(
+    path: &Path,
+    flags: &HashMap<String, FlagSection>,
+    natom: usize,
+    topology: &TopologyBuilder,
+    terms: &mut Vec<PotentialTerm>,
+    options: &AmberReadOptions,
+) -> MolResult<()> {
+    let Some(counts) = flags.get("CHARMM_UREY_BRADLEY_COUNT") else {
+        if flags.contains_key("CHARMM_UREY_BRADLEY") {
+            return Err(MolError::invalid(
+                "AMBER CHARMM_UREY_BRADLEY requires CHARMM_UREY_BRADLEY_COUNT",
+            ));
+        }
+        return Ok(());
+    };
+    let counts = parse_ints(path, counts, 2)?;
+    let term_count = table_count(counts[0], "Urey-Bradley term count")?;
+    let type_count = table_count(counts[1], "Urey-Bradley type count")?;
+    if term_count == 0 {
+        return Ok(());
+    }
+    let list = parse_ints(
+        path,
+        section(flags, "CHARMM_UREY_BRADLEY")?,
+        term_count
+            .checked_mul(3)
+            .ok_or_else(|| MolError::invalid("AMBER Urey-Bradley term count is too large"))?,
+    )?;
+    let constants = parse_floats(
+        path,
+        section(flags, "CHARMM_UREY_BRADLEY_FORCE_CONSTANT")?,
+        type_count,
+    )?;
+    let lengths = parse_floats(
+        path,
+        section(flags, "CHARMM_UREY_BRADLEY_EQUIL_VALUE")?,
+        type_count,
+    )?;
+    let mut middles = HashMap::new();
+    for angle in &topology.angles {
+        let [first, middle, last] = angle.atoms;
+        middles
+            .entry(pair_key(first.index(), last.index()))
+            .or_insert(middle);
+    }
+    for chunk in list.as_chunks::<3>().0 {
+        let first = numbered_atom(chunk[0], natom, "Urey-Bradley")?;
+        let last = numbered_atom(chunk[1], natom, "Urey-Bradley")?;
+        let middle = *middles
+            .get(&pair_key(first.index(), last.index()))
+            .ok_or_else(|| {
+                MolError::invalid(format!(
+                    "AMBER Urey-Bradley pair {}-{} has no angle between its atoms",
+                    chunk[0], chunk[1]
+                ))
+            })?;
+        let index = parameter_index(chunk[2], type_count)?;
+        push_term(
+            terms,
+            PotentialTerm::UreyBradley {
+                atoms: [first, middle, last],
+                force_constant_kj_per_mol_nm2: constants[index]
+                    * BOND_FORCE_TO_KJ_NM2
+                    * AMBER_HARMONIC_FACTOR,
+                equilibrium: Length::new(lengths[index] * ANGSTROM_TO_NM),
+                source: format!("AMBER CHARMM_UREY_BRADLEY type {}", index + 1),
+            },
+            options,
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads the CHAMBER harmonic impropers and returns their atoms. Phases are in
+/// radians, as sander confirms.
+fn read_charmm_impropers(
+    path: &Path,
+    flags: &HashMap<String, FlagSection>,
+    natom: usize,
+    terms: &mut Vec<PotentialTerm>,
+    options: &AmberReadOptions,
+) -> MolResult<Vec<[AtomId; 4]>> {
+    let Some(count) = flags.get("CHARMM_NUM_IMPROPERS") else {
+        if flags.contains_key("CHARMM_IMPROPERS") {
+            return Err(MolError::invalid(
+                "AMBER CHARMM_IMPROPERS requires CHARMM_NUM_IMPROPERS",
+            ));
+        }
+        return Ok(Vec::new());
+    };
+    let term_count = table_count(parse_ints(path, count, 1)?[0], "improper count")?;
+    if term_count == 0 {
+        return Ok(Vec::new());
+    }
+    let type_count = table_count(
+        parse_ints(path, section(flags, "CHARMM_NUM_IMPR_TYPES")?, 1)?[0],
+        "improper type count",
+    )?;
+    let list = parse_ints(
+        path,
+        section(flags, "CHARMM_IMPROPERS")?,
+        term_count
+            .checked_mul(5)
+            .ok_or_else(|| MolError::invalid("AMBER improper count is too large"))?,
+    )?;
+    let constants = parse_floats(
+        path,
+        section(flags, "CHARMM_IMPROPER_FORCE_CONSTANT")?,
+        type_count,
+    )?;
+    let phases = parse_floats(path, section(flags, "CHARMM_IMPROPER_PHASE")?, type_count)?;
+    let mut impropers = Vec::with_capacity(term_count);
+    for &[a, b, c, d, index] in list.as_chunks::<5>().0 {
+        let atom = |value| numbered_atom(value, natom, "improper");
+        let atoms = [atom(a)?, atom(b)?, atom(c)?, atom(d)?];
+        let index = parameter_index(index, type_count)?;
+        push_term(
+            terms,
+            PotentialTerm::ImproperHarmonic {
+                atoms,
+                force_constant_kj_per_mol_rad2: constants[index]
+                    * KCAL_TO_KJ
+                    * AMBER_HARMONIC_FACTOR,
+                equilibrium: Angle::new(phases[index]),
+                source: format!("AMBER CHARMM_IMPROPERS type {}", index + 1),
+            },
+            options,
+        )?;
+        impropers.push(atoms);
+    }
+    Ok(impropers)
+}
+
+/// Reads `CMAP_COUNT`, `CMAP_RESOLUTION`, `CMAP_PARAMETER_nn` and `CMAP_INDEX`.
+/// CHAMBER files prefix the same sections with `CHARMM_`.
+///
+/// Grids are stored phi-major (`phi` outer, `psi` inner) from `-180` degrees in
+/// kcal/mol, the same order as the IR; they are converted to kJ/mol.
+fn read_cmap(
+    path: &Path,
+    flags: &HashMap<String, FlagSection>,
+    natom: usize,
+    terms: &mut Vec<PotentialTerm>,
+    options: &AmberReadOptions,
+) -> MolResult<Vec<CmapGrid>> {
+    let prefix = if flags.keys().any(|name| name.starts_with("CHARMM_CMAP_")) {
+        "CHARMM_"
+    } else {
+        ""
+    };
+    let flag = |name: &str| format!("{prefix}CMAP_{name}");
+    let parameter_prefix = flag("PARAMETER_");
+    let parameter_count = flags
+        .keys()
+        .filter(|name| name.starts_with(&parameter_prefix))
+        .count();
+    let Some(count_section) = flags.get(&flag("COUNT")) else {
+        if flags.contains_key(&flag("RESOLUTION"))
+            || flags.contains_key(&flag("INDEX"))
+            || parameter_count > 0
+        {
+            return Err(MolError::invalid("AMBER CMAP sections require CMAP_COUNT"));
+        }
+        return Ok(Vec::new());
+    };
+    let counts = parse_ints(path, count_section, 2)?;
+    let term_count = usize::try_from(counts[0])
+        .map_err(|_| MolError::invalid("AMBER CMAP term count must be nonnegative"))?;
+    let type_count = usize::try_from(counts[1])
+        .map_err(|_| MolError::invalid("AMBER CMAP type count must be nonnegative"))?;
+    if term_count > 0 && type_count == 0 {
+        return Err(MolError::invalid(
+            "AMBER CMAP terms require at least one CMAP type",
+        ));
+    }
+    if type_count == 0 {
+        return Ok(Vec::new());
+    }
+    let resolutions = parse_ints(path, section(flags, &flag("RESOLUTION"))?, type_count)?;
+    let mut grids = Vec::with_capacity(type_count);
+    for (index, resolution) in resolutions.iter().enumerate() {
+        let size = usize::try_from(*resolution)
+            .map_err(|_| MolError::invalid("AMBER CMAP resolution must be positive"))?;
+        let name = format!("{parameter_prefix}{:02}", index + 1);
+        let values = parse_floats(
+            path,
+            section(flags, &name)?,
+            size.checked_mul(size)
+                .ok_or_else(|| MolError::invalid("AMBER CMAP resolution is too large"))?,
+        )?;
+        let energies = values.into_iter().map(|value| value * KCAL_TO_KJ).collect();
+        grids.push(CmapGrid::new(size, energies)?);
+    }
+    if parameter_count != type_count {
+        return Err(MolError::invalid(
+            "AMBER CMAP_PARAMETER sections do not match the CMAP type count",
+        ));
+    }
+    let indexes = parse_ints(
+        path,
+        section(flags, &flag("INDEX"))?,
+        term_count
+            .checked_mul(6)
+            .ok_or_else(|| MolError::invalid("AMBER CMAP term count is too large"))?,
+    )?;
+    for chunk in indexes.as_chunks::<6>().0 {
+        let mut atoms = [AtomId::from_index(0)
+            .ok_or_else(|| MolError::invalid("AMBER atom index exceeds the AtomId range"))?;
+            5];
+        for (slot, value) in atoms.iter_mut().zip(&chunk[..5]) {
+            *slot = numbered_atom(*value, natom, "CMAP")?;
+        }
+        let grid = parameter_index(chunk[5], type_count)?;
+        push_term(
+            terms,
+            PotentialTerm::Cmap {
+                atoms,
+                grid,
+                source: format!("AMBER CMAP_INDEX type {}", grid + 1),
+            },
+            options,
+        )?;
+    }
+    Ok(grids)
 }
 
 fn section<'a>(flags: &'a HashMap<String, FlagSection>, name: &str) -> MolResult<&'a FlagSection> {
@@ -1129,26 +1492,7 @@ fn push_term(
 }
 
 fn element_from_atomic_number(number: i64) -> Option<String> {
-    let symbol = match number {
-        1 => "H",
-        6 => "C",
-        7 => "N",
-        8 => "O",
-        9 => "F",
-        11 => "Na",
-        12 => "Mg",
-        15 => "P",
-        16 => "S",
-        17 => "Cl",
-        19 => "K",
-        20 => "Ca",
-        26 => "Fe",
-        30 => "Zn",
-        35 => "Br",
-        53 => "I",
-        _ => return None,
-    };
-    Some(symbol.to_owned())
+    mol_core::element_symbol(u8::try_from(number).ok()?).map(str::to_owned)
 }
 
 fn flag_error(path: &Path, section: &FlagSection, message: impl Into<String>) -> MolError {

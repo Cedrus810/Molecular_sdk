@@ -1,9 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use mol_core::{Diagnostic, DiagnosticCode, MolError, MolResult};
+use mol_model::{FixedDistanceSite, VirtualSiteGeometry};
 
-use super::bonded::BondedTypes;
+use super::bonded::{
+    ryckaert_bellemans_parameters, tabulated_parameters, BondedTypes, LeapReordering,
+};
 use super::preprocess::SourceLine;
+use super::GromacsRestraintPotential;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RawDefaults {
@@ -59,6 +63,7 @@ pub(crate) struct RawAngle {
     pub atoms: [usize; 3],
     pub equilibrium_degrees: f64,
     pub force_constant: f64,
+    pub urey_bradley: Option<(f64, f64)>,
     pub source: String,
 }
 
@@ -66,6 +71,7 @@ pub(crate) struct RawAngle {
 pub(crate) enum RawDihedralKind {
     Proper,
     Improper,
+    ImproperHarmonic,
 }
 
 #[derive(Debug, Clone)]
@@ -79,12 +85,56 @@ pub(crate) struct RawDihedral {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct RawRyckaertBellemans {
+    pub atoms: [usize; 4],
+    pub coefficients: [f64; 6],
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RawTabulatedDihedral {
+    pub atoms: [usize; 4],
+    pub table: usize,
+    pub scale: f64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RawPositionRestraint {
+    pub atom: usize,
+    pub potential: GromacsRestraintPotential,
+    pub source: String,
+}
+
+/// A `[ cmaptypes ]` grid: `size x size` energies in kJ/mol, phi-major from -180 degrees.
+#[derive(Debug, Clone)]
+pub(crate) struct RawCmapType {
+    pub size: usize,
+    pub energies_kj_per_mol: Vec<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RawCmap {
+    pub atoms: [usize; 5],
+    /// Index into `RawTopology::cmap_types`.
+    pub grid: usize,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct RawConstraint {
     pub first: usize,
     pub second: usize,
     pub distance: f64,
     /// Whether the constraint also counts as a chemical bond.
     pub is_bond: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RawVirtualSite {
+    pub atom: usize,
+    pub parents: Vec<usize>,
+    pub geometry: VirtualSiteGeometry,
 }
 
 #[derive(Debug, Clone)]
@@ -106,7 +156,12 @@ pub(crate) struct RawMolecule {
     pub bonds: Vec<RawBond>,
     pub angles: Vec<RawAngle>,
     pub dihedrals: Vec<RawDihedral>,
+    pub ryckaert_bellemans: Vec<RawRyckaertBellemans>,
+    pub tabulated: Vec<RawTabulatedDihedral>,
+    pub position_restraints: Vec<RawPositionRestraint>,
+    pub cmaps: Vec<RawCmap>,
     pub constraints: Vec<RawConstraint>,
+    pub virtual_sites: Vec<RawVirtualSite>,
     pub exclusions: Vec<(usize, usize)>,
     pub pairs: Vec<RawPair>,
 }
@@ -117,6 +172,7 @@ pub(crate) struct RawTopology {
     pub atom_types: Vec<RawAtomType>,
     pub pair_types: HashMap<(String, String), RawLj>,
     pub nonbond_params: HashMap<(String, String), RawLj>,
+    pub cmap_types: Vec<RawCmapType>,
     pub molecules: Vec<RawMolecule>,
     pub system_name: Option<String>,
     pub molecule_counts: Vec<(String, usize)>,
@@ -129,6 +185,7 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
         atom_types: Vec::new(),
         pair_types: HashMap::new(),
         nonbond_params: HashMap::new(),
+        cmap_types: Vec::new(),
         molecules: Vec::new(),
         system_name: None,
         molecule_counts: Vec::new(),
@@ -138,6 +195,7 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
     let mut current_molecule = None;
     let mut atom_type_indexes = HashMap::<String, usize>::new();
     let mut bonded_types = BondedTypes::default();
+    let mut leap_reordering = LeapReordering::default();
     let mut molecule_names = HashSet::new();
     let mut system_seen = false;
     let mut molecules_seen = false;
@@ -156,10 +214,30 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
             }
             section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
             match section.as_str() {
-                "defaults" | "atomtypes" | "pairtypes" | "nonbond_params" | "moleculetype"
-                | "atoms" | "bonds" | "angles" | "dihedrals" | "constraints" | "exclusions"
-                | "pairs" | "system" | "molecules" | "bondtypes" | "angletypes"
-                | "dihedraltypes" | "constrainttypes" | "settles" => {}
+                "defaults"
+                | "atomtypes"
+                | "pairtypes"
+                | "nonbond_params"
+                | "moleculetype"
+                | "atoms"
+                | "bonds"
+                | "angles"
+                | "dihedrals"
+                | "constraints"
+                | "exclusions"
+                | "pairs"
+                | "system"
+                | "molecules"
+                | "bondtypes"
+                | "angletypes"
+                | "dihedraltypes"
+                | "constrainttypes"
+                | "settles"
+                | "virtual_sites2"
+                | "virtual_sites3"
+                | "cmaptypes"
+                | "cmap"
+                | "position_restraints" => {}
                 _ => {
                     return Err(error(
                         line,
@@ -195,6 +273,7 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
             "angletypes" => bonded_types.add_angle(line, &fields)?,
             "dihedraltypes" => bonded_types.add_dihedral(line, &fields)?,
             "constrainttypes" => bonded_types.add_constraint(line, &fields)?,
+            "cmaptypes" => bonded_types.add_cmap(line, &fields)?,
             "pairtypes" => {
                 let (key, lj) = parse_type_pair(line, &fields)?;
                 insert_pair(&mut topology.pair_types, key, lj, line, "pair type")?;
@@ -225,7 +304,12 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
                     bonds: Vec::new(),
                     angles: Vec::new(),
                     dihedrals: Vec::new(),
+                    ryckaert_bellemans: Vec::new(),
+                    tabulated: Vec::new(),
+                    position_restraints: Vec::new(),
+                    cmaps: Vec::new(),
                     constraints: Vec::new(),
+                    virtual_sites: Vec::new(),
                     exclusions: Vec::new(),
                     pairs: Vec::new(),
                 };
@@ -243,7 +327,7 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
                     .atoms
                     .push(parse_atom(line, &fields, expected, atom_type.as_ref())?);
             }
-            "bonds" | "angles" | "dihedrals" | "constraints" => {
+            "bonds" | "angles" | "dihedrals" | "constraints" | "cmap" => {
                 let index = current_molecule
                     .ok_or_else(|| error(line, "section requires a preceding [moleculetype]"))?;
                 let RawTopology {
@@ -252,23 +336,45 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
                     ..
                 } = &mut topology;
                 let molecule = &mut molecules[index];
-                let lookup = TypeLookup {
+                let mut lookup = TypeLookup {
                     line,
                     atoms: &molecule.atoms,
                     atom_types,
                     atom_type_indexes: &atom_type_indexes,
                     bonded_types: &bonded_types,
+                    leap_reordering: &mut leap_reordering,
                 };
                 match section.as_str() {
                     "bonds" => molecule.bonds.push(lookup.bond(&fields)?),
                     "angles" => molecule.angles.push(lookup.angle(&fields)?),
-                    "dihedrals" => molecule.dihedrals.extend(lookup.dihedrals(&fields)?),
+                    "dihedrals" => {
+                        if let Some(dihedral) = lookup.ryckaert_bellemans(&fields)? {
+                            molecule.ryckaert_bellemans.push(dihedral);
+                        } else if let Some(dihedral) = lookup.tabulated(&fields)? {
+                            molecule.tabulated.push(dihedral);
+                        } else {
+                            molecule.dihedrals.extend(lookup.dihedrals(&fields)?);
+                        }
+                    }
+                    "cmap" => molecule.cmaps.push(lookup.cmap(&fields)?),
                     _ => molecule.constraints.push(lookup.constraint(&fields)?),
                 }
             }
             "settles" => {
                 let molecule = current_molecule_mut(&mut topology, current_molecule, line)?;
                 molecule.constraints.extend(parse_settle(line, &fields)?);
+            }
+            "virtual_sites2" | "virtual_sites3" => {
+                let molecule = current_molecule_mut(&mut topology, current_molecule, line)?;
+                molecule
+                    .virtual_sites
+                    .push(parse_virtual_site(line, &fields, section.as_str())?);
+            }
+            "position_restraints" => {
+                let molecule = current_molecule_mut(&mut topology, current_molecule, line)?;
+                molecule
+                    .position_restraints
+                    .push(parse_position_restraint(line, &fields)?);
             }
             "exclusions" => {
                 let molecule = current_molecule_mut(&mut topology, current_molecule, line)?;
@@ -312,6 +418,7 @@ pub(crate) fn parse(lines: &[SourceLine]) -> MolResult<RawTopology> {
         }
     }
 
+    topology.cmap_types = bonded_types.cmap_types().to_vec();
     let defaults = topology
         .defaults
         .as_ref()
@@ -501,6 +608,7 @@ struct TypeLookup<'a> {
     atom_types: &'a [RawAtomType],
     atom_type_indexes: &'a HashMap<String, usize>,
     bonded_types: &'a BondedTypes,
+    leap_reordering: &'a mut LeapReordering,
 }
 
 impl<'a> TypeLookup<'a> {
@@ -527,6 +635,7 @@ impl<'a> TypeLookup<'a> {
 
     fn bond(&self, fields: &[String]) -> MolResult<RawBond> {
         let line = self.line;
+        let fields = without_equal_b_state(line, fields, 3, 2)?;
         if !matches!(fields.len(), 3 | 5) || parse_u32(line, &fields[2], "function")? != 1 {
             return Err(error(
                 line,
@@ -556,73 +665,202 @@ impl<'a> TypeLookup<'a> {
 
     fn angle(&self, fields: &[String]) -> MolResult<RawAngle> {
         let line = self.line;
-        if !matches!(fields.len(), 4 | 6) || parse_u32(line, &fields[3], "function")? != 1 {
-            return Err(error(
-                line,
-                "only harmonic angle function 1 with zero or two parameters is supported",
-            ));
+        let fields = match fields.get(3).map(String::as_str) {
+            Some("1") => without_equal_b_state(line, fields, 4, 2)?,
+            _ => fields,
+        };
+        if !matches!(fields.len(), 4 | 6 | 8) {
+            return Err(error(line, "angles require zero, two, or four parameters"));
+        }
+        let function = parse_u32(line, &fields[3], "function")?;
+        if !matches!(function, 1 | 5) {
+            return Err(error(line, "only angle functions 1 and 5 are supported"));
         }
         let atoms = [
             local_atom(line, &fields[0])?,
             local_atom(line, &fields[1])?,
             local_atom(line, &fields[2])?,
         ];
-        let (equilibrium_degrees, force_constant) = if fields.len() == 6 {
-            (
+        let (equilibrium_degrees, force_constant, urey_bradley) = match fields.len() {
+            6 => (
                 parse_f64(line, &fields[4], "equilibrium angle")?,
                 parse_f64(line, &fields[5], "angle force constant")?,
-            )
-        } else {
-            let names = self.bonded_type_names(atoms)?;
-            self.bonded_types
-                .angle(names)
-                .ok_or_else(|| self.missing("angletypes", &names))?
+                None,
+            ),
+            8 => {
+                if function != 5 {
+                    return Err(error(
+                        line,
+                        "angle function 1 cannot carry Urey-Bradley parameters",
+                    ));
+                }
+                let distance = parse_f64(line, &fields[6], "Urey-Bradley distance")?;
+                let constant = parse_f64(line, &fields[7], "Urey-Bradley force constant")?;
+                (
+                    parse_f64(line, &fields[4], "equilibrium angle")?,
+                    parse_f64(line, &fields[5], "angle force constant")?,
+                    (constant != 0.0).then_some((distance, constant)),
+                )
+            }
+            _ => {
+                let names = self.bonded_type_names(atoms)?;
+                let angle = self
+                    .bonded_types
+                    .angle(names)
+                    .ok_or_else(|| self.missing("angletypes", &names))?;
+                (angle.0, angle.1, self.bonded_types.urey_bradley(names))
+            }
         };
         Ok(RawAngle {
             atoms,
             equilibrium_degrees,
             force_constant,
+            urey_bradley,
             source: line.location(),
         })
     }
 
-    fn dihedrals(&self, fields: &[String]) -> MolResult<Vec<RawDihedral>> {
+    /// A function 3 or 5 dihedral; `None` for other functions.
+    fn ryckaert_bellemans(&self, fields: &[String]) -> MolResult<Option<RawRyckaertBellemans>> {
         let line = self.line;
-        if !matches!(fields.len(), 5 | 8) {
-            return Err(error(
-                line,
-                "periodic dihedrals require zero or three parameters",
-            ));
+        let Some(function) = fields.get(4) else {
+            return Ok(None);
+        };
+        let function = parse_u32(line, function, "function")?;
+        if !matches!(function, 3 | 5) {
+            return Ok(None);
         }
-        let kind = match parse_u32(line, &fields[4], "function")? {
+        let mut atoms = [0; 4];
+        for (slot, field) in atoms.iter_mut().zip(fields) {
+            *slot = local_atom(line, field)?;
+        }
+        let explicit = if fields.len() > 5 {
+            ryckaert_bellemans_parameters(line, function, &fields[5..])?
+        } else {
+            None
+        };
+        let coefficients = match explicit {
+            Some(coefficients) => coefficients,
+            None => {
+                let names = self.bonded_type_names(atoms)?;
+                self.bonded_types
+                    .ryckaert_bellemans(names)
+                    .ok_or_else(|| self.missing("dihedraltypes", &names))?
+            }
+        };
+        Ok(Some(RawRyckaertBellemans {
+            atoms,
+            coefficients,
+            source: line.location(),
+        }))
+    }
+
+    /// A function 8 dihedral; `None` for other functions.
+    fn tabulated(&self, fields: &[String]) -> MolResult<Option<RawTabulatedDihedral>> {
+        let line = self.line;
+        let Some(function) = fields.get(4) else {
+            return Ok(None);
+        };
+        if parse_u32(line, function, "function")? != 8 {
+            return Ok(None);
+        }
+        let mut atoms = [0; 4];
+        for (slot, field) in atoms.iter_mut().zip(fields) {
+            *slot = local_atom(line, field)?;
+        }
+        let (table, scale) = if fields.len() > 5 {
+            tabulated_parameters(line, fields, 5)?
+        } else {
+            let names = self.bonded_type_names(atoms)?;
+            self.bonded_types
+                .tabulated(names)
+                .ok_or_else(|| self.missing("dihedraltypes", &names))?
+        };
+        Ok(Some(RawTabulatedDihedral {
+            atoms,
+            table,
+            scale,
+            source: line.location(),
+        }))
+    }
+
+    fn dihedrals(&mut self, fields: &[String]) -> MolResult<Vec<RawDihedral>> {
+        let line = self.line;
+        if fields.len() < 5 {
+            return Err(error(line, "dihedrals require four atoms and a function"));
+        }
+        let function = parse_u32(line, &fields[4], "function")?;
+        let kind = match function {
             1 | 9 => RawDihedralKind::Proper,
             4 => RawDihedralKind::Improper,
+            2 => RawDihedralKind::ImproperHarmonic,
             _ => {
                 return Err(error(
                     line,
-                    "only dihedral functions 1, 4, and 9 are supported",
+                    "only dihedral functions 1, 2, 3, 4, 5, 8, and 9 are supported",
                 ))
             }
         };
-        let atoms = [
+        let valid_length = if function == 2 {
+            matches!(fields.len(), 5 | 7)
+        } else {
+            matches!(fields.len(), 5 | 8)
+        };
+        if !valid_length {
+            return Err(error(line, "invalid dihedral parameter count for function"));
+        }
+        let mut atoms = [
             local_atom(line, &fields[0])?,
             local_atom(line, &fields[1])?,
             local_atom(line, &fields[2])?,
             local_atom(line, &fields[3])?,
         ];
         let explicit;
-        let parameters = if fields.len() == 8 {
+        let parameters = if function == 2 {
+            if fields.len() == 7 {
+                explicit = [(
+                    parse_f64(line, &fields[5], "improper equilibrium angle")?,
+                    parse_f64(line, &fields[6], "improper force constant")?,
+                    1,
+                )];
+            } else {
+                let names = self.bonded_type_names(atoms)?;
+                let matched = self
+                    .bonded_types
+                    .dihedral(kind, names)
+                    .ok_or_else(|| self.missing("dihedraltypes", &names))?;
+                explicit = [matched.parameters[0]];
+            }
+            &explicit[..]
+        } else if fields.len() == 8 {
             explicit = [(
                 parse_f64(line, &fields[5], "dihedral phase")?,
                 parse_f64(line, &fields[6], "dihedral force constant")?,
                 parse_u32(line, &fields[7], "multiplicity")?,
             )];
+            if line.leap_reordering {
+                let names = self.bonded_type_names(atoms)?;
+                if let Some(matched) = self.bonded_types.dihedral(kind, names) {
+                    let force_constant = matched.parameters.first().map_or(0.0, |p| p.1);
+                    atoms =
+                        self.leap_reordering
+                            .reorder(kind, atoms, matched.types, force_constant);
+                }
+            }
             &explicit[..]
         } else {
             let names = self.bonded_type_names(atoms)?;
-            self.bonded_types
+            let matched = self
+                .bonded_types
                 .dihedral(kind, names)
-                .ok_or_else(|| self.missing("dihedraltypes", &names))?
+                .ok_or_else(|| self.missing("dihedraltypes", &names))?;
+            if line.leap_reordering {
+                let force_constant = matched.parameters.first().map_or(0.0, |p| p.1);
+                atoms = self
+                    .leap_reordering
+                    .reorder(kind, atoms, matched.types, force_constant);
+            }
+            matched.parameters
         };
         if parameters
             .iter()
@@ -645,6 +883,27 @@ impl<'a> TypeLookup<'a> {
                 },
             )
             .collect())
+    }
+
+    fn cmap(&self, fields: &[String]) -> MolResult<RawCmap> {
+        let line = self.line;
+        if fields.len() != 6 || parse_u32(line, &fields[5], "function")? != 1 {
+            return Err(error(line, "[cmap] requires five atoms and function 1"));
+        }
+        let mut atoms = [0; 5];
+        for (slot, field) in atoms.iter_mut().zip(fields) {
+            *slot = local_atom(line, field)?;
+        }
+        let names = self.bonded_type_names(atoms)?;
+        let grid = self
+            .bonded_types
+            .cmap(names)
+            .ok_or_else(|| self.missing("cmaptypes", &names))?;
+        Ok(RawCmap {
+            atoms,
+            grid,
+            source: line.location(),
+        })
     }
 
     fn constraint(&self, fields: &[String]) -> MolResult<RawConstraint> {
@@ -679,6 +938,27 @@ impl<'a> TypeLookup<'a> {
     }
 }
 
+/// Drops the B state of a free-energy topology when it repeats the A state, as
+/// the flexible water models of GROMACS do. Such a term does not change with
+/// lambda. `count` is the number of parameters after the first `start` fields.
+pub(super) fn without_equal_b_state<'a>(
+    line: &SourceLine,
+    fields: &'a [String],
+    start: usize,
+    count: usize,
+) -> MolResult<&'a [String]> {
+    if fields.len() != start + 2 * count {
+        return Ok(fields);
+    }
+    let (a_state, b_state) = fields[start..].split_at(count);
+    for (a, b) in a_state.iter().zip(b_state) {
+        if parse_f64(line, a, "parameter")? != parse_f64(line, b, "B-state parameter")? {
+            return Err(error(line, "free-energy B states are not supported"));
+        }
+    }
+    Ok(&fields[..start + count])
+}
+
 /// A rigid water: the listed oxygen and the two atoms that follow it.
 fn parse_settle(line: &SourceLine, fields: &[String]) -> MolResult<[RawConstraint; 3]> {
     if fields.len() != 4 || parse_u32(line, &fields[1], "function")? != 1 {
@@ -703,6 +983,154 @@ fn parse_settle(line: &SourceLine, fields: &[String]) -> MolResult<[RawConstrain
     ])
 }
 
+fn parse_virtual_site(
+    line: &SourceLine,
+    fields: &[String],
+    section: &str,
+) -> MolResult<RawVirtualSite> {
+    let (parent_count, function_index) = match section {
+        "virtual_sites2" => (2, 3),
+        "virtual_sites3" => (3, 4),
+        _ => unreachable!(),
+    };
+    if fields.len() <= function_index {
+        return Err(error(line, format!("invalid [{section}] entry")));
+    }
+    let atom = local_atom(line, &fields[0])?;
+    let parents = fields[1..=parent_count]
+        .iter()
+        .map(|field| local_atom(line, field))
+        .collect::<MolResult<Vec<_>>>()?;
+    let function = parse_u32(line, &fields[function_index], "function")?;
+    let expected_parameters = match (section, function) {
+        ("virtual_sites2", 1) => 1,
+        ("virtual_sites2", 2) => 1,
+        ("virtual_sites3", 1..=3) => 2,
+        ("virtual_sites3", 4) => 3,
+        _ => {
+            return Err(MolError::unsupported(format!(
+                "unsupported [{section}] function {function}"
+            )))
+        }
+    };
+    if fields.len() != function_index + 1 + expected_parameters {
+        return Err(error(line, format!("invalid [{section}] entry")));
+    }
+    let parameters = fields[function_index + 1..]
+        .iter()
+        .map(|field| parse_f64(line, field, "virtual-site parameter"))
+        .collect::<MolResult<Vec<_>>>()?;
+    let geometry = match (section, function) {
+        ("virtual_sites2", 1) => {
+            let a = parameters[0];
+            VirtualSiteGeometry::Linear {
+                weights: vec![1.0 - a, a],
+            }
+        }
+        ("virtual_sites2", 2) => {
+            VirtualSiteGeometry::from_fixed_distance(FixedDistanceSite::Line {
+                distance_nm: parameters[0],
+            })
+        }
+        ("virtual_sites3", 2) => {
+            VirtualSiteGeometry::from_fixed_distance(FixedDistanceSite::Plane {
+                fraction: parameters[0],
+                distance_nm: parameters[1],
+            })
+        }
+        ("virtual_sites3", 3) => {
+            VirtualSiteGeometry::from_fixed_distance(FixedDistanceSite::Angle {
+                angle_rad: parameters[0].to_radians(),
+                distance_nm: parameters[1],
+            })
+        }
+        ("virtual_sites3", 1) => {
+            let [a, b] = [parameters[0], parameters[1]];
+            VirtualSiteGeometry::Linear {
+                weights: vec![1.0 - a - b, a, b],
+            }
+        }
+        ("virtual_sites3", 4) => {
+            let [a, b, c] = [parameters[0], parameters[1], parameters[2]];
+            VirtualSiteGeometry::OutOfPlane {
+                weights: [1.0 - a - b, a, b],
+                cross_coefficient: c,
+            }
+        }
+        _ => unreachable!(),
+    };
+    Ok(RawVirtualSite {
+        atom,
+        parents,
+        geometry,
+    })
+}
+
+fn parse_position_restraint(
+    line: &SourceLine,
+    fields: &[String],
+) -> MolResult<RawPositionRestraint> {
+    let [atom, function, parameters @ ..] = fields else {
+        return Err(error(
+            line,
+            "[position_restraints] requires an atom and a function",
+        ));
+    };
+    let potential = match (parse_u32(line, function, "function")?, parameters) {
+        (1, [x, y, z]) => {
+            let constant = |field| parse_f64(line, field, "position restraint force constant");
+            GromacsRestraintPotential::Harmonic {
+                force_constants_kj_per_mol_nm2: [constant(x)?, constant(y)?, constant(z)?],
+            }
+        }
+        (2, [geometry, radius, constant]) => {
+            let axes = match parse_u32(line, geometry, "restraint geometry")? {
+                1 => [true; 3],
+                2 | 8 => [true, true, false],
+                3 => [true, false, false],
+                4 => [false, true, false],
+                5 => [false, false, true],
+                6 => [false, true, true],
+                7 => [true, false, true],
+                other => {
+                    return Err(error(
+                        line,
+                        format!("unknown flat-bottom restraint geometry {other}"),
+                    ))
+                }
+            };
+            let radius = parse_f64(line, radius, "restraint radius")?;
+            GromacsRestraintPotential::FlatBottom {
+                axes,
+                radius_nm: radius.abs(),
+                inverted: radius < 0.0,
+                force_constant_kj_per_mol_nm2: parse_f64(
+                    line,
+                    constant,
+                    "position restraint force constant",
+                )?,
+            }
+        }
+        (1 | 2, _) => {
+            return Err(error(
+                line,
+                "[position_restraints] requires three parameters after the function",
+            ))
+        }
+        (other, _) => {
+            return Err(error(
+                line,
+                format!("position restraint function {other} is not supported"),
+            ))
+        }
+    };
+    Ok(RawPositionRestraint {
+        atom: local_atom(line, atom)?,
+        potential,
+        source: line.location(),
+    })
+}
+
 fn parse_exclusions(
     line: &SourceLine,
     fields: &[String],
@@ -719,6 +1147,9 @@ fn parse_exclusions(
 }
 
 fn parse_pair(line: &SourceLine, fields: &[String]) -> MolResult<RawPair> {
+    if fields.len() < 3 {
+        return Err(error(line, "[pairs] requires two atoms and a function"));
+    }
     let function = parse_u32(line, &fields[2], "function")?;
     let (explicit_lj, charge_scale, first_charge, second_charge) = match function {
         1 if matches!(fields.len(), 3 | 5) => {
@@ -775,24 +1206,59 @@ fn validate_molecule(
             molecule.name
         )));
     }
-    for atom in &molecule.atoms {
-        let Some(index) = atom_type_indexes.get(&atom.atom_type) else {
+    let site_atoms = molecule
+        .virtual_sites
+        .iter()
+        .map(|site| site.atom)
+        .collect::<HashSet<_>>();
+    for (index, atom) in molecule.atoms.iter().enumerate() {
+        let Some(type_index) = atom_type_indexes.get(&atom.atom_type) else {
             return Err(MolError::invalid(format!(
                 "molecule {} references unknown atom type {}",
                 molecule.name, atom.atom_type
             )));
         };
-        if !atom_types[*index].is_atom {
+        let atom_type = &atom_types[*type_index];
+        if !atom_type.is_atom && !site_atoms.contains(&index) {
             return Err(MolError::unsupported(format!(
                 "molecule {} uses atom type {}, a virtual-site or shell particle",
                 molecule.name, atom.atom_type
             )));
         }
-        if !atom.mass.is_finite() || atom.mass <= 0.0 || !atom.charge.is_finite() {
+        if !atom.mass.is_finite() || !atom.charge.is_finite() {
             return Err(MolError::invalid(format!(
                 "molecule {} has invalid atom parameters",
                 molecule.name
             )));
+        }
+        if site_atoms.contains(&index) {
+            if atom.mass != 0.0 {
+                return Err(MolError::invalid("virtual-site atoms must have zero mass"));
+            }
+        } else if atom.mass <= 0.0 {
+            return Err(MolError::invalid(format!(
+                "molecule {} has invalid atom parameters",
+                molecule.name
+            )));
+        }
+    }
+    for site in &molecule.virtual_sites {
+        validate_local_atom(molecule, site.atom)?;
+        if site.parents.is_empty() || site.parents.contains(&site.atom) {
+            return Err(MolError::invalid("invalid virtual-site parent list"));
+        }
+        let unique = site.parents.iter().copied().collect::<HashSet<_>>();
+        if unique.len() != site.parents.len() {
+            return Err(MolError::invalid("virtual-site parents must be unique"));
+        }
+        for parent in &site.parents {
+            validate_local_atom(molecule, *parent)?;
+        }
+        site.geometry.validate()?;
+        if site.geometry.parent_count() != site.parents.len() {
+            return Err(MolError::invalid(
+                "virtual-site geometry and parent count disagree",
+            ));
         }
     }
     for bond in &molecule.bonds {
@@ -818,6 +1284,24 @@ fn validate_molecule(
         }
         if !dihedral.phase_degrees.is_finite() || !dihedral.force_constant.is_finite() {
             return Err(MolError::invalid("invalid periodic dihedral parameters"));
+        }
+    }
+    for dihedral in &molecule.ryckaert_bellemans {
+        for atom in dihedral.atoms {
+            validate_local_atom(molecule, atom)?;
+        }
+    }
+    for dihedral in &molecule.tabulated {
+        for atom in dihedral.atoms {
+            validate_local_atom(molecule, atom)?;
+        }
+    }
+    for restraint in &molecule.position_restraints {
+        validate_local_atom(molecule, restraint.atom)?;
+    }
+    for cmap in &molecule.cmaps {
+        for atom in cmap.atoms {
+            validate_local_atom(molecule, atom)?;
         }
     }
     for constraint in &molecule.constraints {
@@ -923,7 +1407,7 @@ fn parse_u16(line: &SourceLine, value: &str, field: &str) -> MolResult<u16> {
         .map_err(|_| error(line, format!("invalid {field}: {value}")))
 }
 
-fn parse_usize(line: &SourceLine, value: &str, field: &str) -> MolResult<usize> {
+pub(super) fn parse_usize(line: &SourceLine, value: &str, field: &str) -> MolResult<usize> {
     value
         .parse::<usize>()
         .map_err(|_| error(line, format!("invalid {field}: {value}")))

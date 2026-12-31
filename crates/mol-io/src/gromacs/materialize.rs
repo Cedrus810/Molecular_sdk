@@ -5,13 +5,16 @@ use mol_core::{
     StructureBuilder,
 };
 use mol_model::{
-    BoundaryCondition, CombinationRule, DihedralKind, ForceSwitch, Hamiltonian, LjParameters,
-    LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PotentialSwitch, PotentialTerm,
-    SimulationSettings, TopologyBuilder,
+    BoundaryCondition, CmapGrid, CombinationRule, DihedralKind, ForceSwitch, Hamiltonian,
+    LjParameters, LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PotentialSwitch,
+    PotentialTerm, SimulationSettings, TopologyBuilder,
 };
 
 use super::parse::{RawAtomType, RawLj, RawMolecule, RawTopology};
-use super::{GromacsAtomType, GromacsDefaults, GromacsMoleculeInstance, GromacsTopology};
+use super::{
+    GromacsAtomType, GromacsDefaults, GromacsMoleculeInstance, GromacsPositionRestraint,
+    GromacsTabulatedDihedral, GromacsTopology,
+};
 
 pub(crate) fn expand(
     raw: RawTopology,
@@ -68,6 +71,10 @@ pub(crate) fn expand(
     let mut structure = StructureBuilder::new();
     let mut topology = TopologyBuilder::new();
     let mut terms = Vec::new();
+    let mut cmap_remap = HashMap::<usize, usize>::new();
+    let mut cmap_grids = Vec::new();
+    let mut position_restraints = Vec::new();
+    let mut tabulated_dihedrals = Vec::new();
     let mut structure_bonds = HashSet::new();
     let mut global_exclusions = HashSet::new();
     let mut global_exceptions = HashSet::new();
@@ -163,6 +170,34 @@ pub(crate) fn expand(
                     equilibrium: Angle::new(angle.equilibrium_degrees.to_radians()),
                     source: angle.source.clone(),
                 });
+                if let Some((distance, force_constant)) = angle.urey_bradley {
+                    terms.push(PotentialTerm::UreyBradley {
+                        atoms,
+                        force_constant_kj_per_mol_nm2: force_constant,
+                        equilibrium: Length::new(distance),
+                        source: format!("{} Urey-Bradley", angle.source),
+                    });
+                }
+            }
+            for cmap in &molecule.cmaps {
+                let atoms = std::array::from_fn(|index| local_to_global[cmap.atoms[index]]);
+                let grid = match cmap_remap.get(&cmap.grid) {
+                    Some(grid) => *grid,
+                    None => {
+                        let raw_grid = &raw.cmap_types[cmap.grid];
+                        cmap_grids.push(CmapGrid::new(
+                            raw_grid.size,
+                            raw_grid.energies_kj_per_mol.clone(),
+                        )?);
+                        cmap_remap.insert(cmap.grid, cmap_grids.len() - 1);
+                        cmap_grids.len() - 1
+                    }
+                };
+                terms.push(PotentialTerm::Cmap {
+                    atoms,
+                    grid,
+                    source: cmap.source.clone(),
+                });
             }
             for dihedral in &molecule.dihedrals {
                 let atoms = [
@@ -174,6 +209,7 @@ pub(crate) fn expand(
                 let kind = match dihedral.kind {
                     super::parse::RawDihedralKind::Proper => DihedralKind::Proper,
                     super::parse::RawDihedralKind::Improper => DihedralKind::Improper,
+                    super::parse::RawDihedralKind::ImproperHarmonic => DihedralKind::Improper,
                 };
                 let reversed = [atoms[3], atoms[2], atoms[1], atoms[0]];
                 let canonical = match kind {
@@ -183,15 +219,56 @@ pub(crate) fn expand(
                 if topology_dihedrals.insert((canonical, kind)) {
                     topology.add_dihedral(atoms, kind)?;
                 }
-                terms.push(PotentialTerm::DihedralPeriodic {
+                if dihedral.kind == super::parse::RawDihedralKind::ImproperHarmonic {
+                    terms.push(PotentialTerm::ImproperHarmonic {
+                        atoms,
+                        force_constant_kj_per_mol_rad2: dihedral.force_constant,
+                        equilibrium: Angle::new(dihedral.phase_degrees.to_radians()),
+                        source: dihedral.source.clone(),
+                    });
+                } else {
+                    terms.push(PotentialTerm::DihedralPeriodic {
+                        atoms,
+                        kind,
+                        force_constant_kj_per_mol: dihedral.force_constant,
+                        periodicity: dihedral.multiplicity,
+                        phase: Angle::new(dihedral.phase_degrees.to_radians()),
+                        source: dihedral.source.clone(),
+                    });
+                }
+            }
+            for dihedral in &molecule.ryckaert_bellemans {
+                let atoms = dihedral.atoms.map(|atom| local_to_global[atom]);
+                let reversed = [atoms[3], atoms[2], atoms[1], atoms[0]];
+                if topology_dihedrals.insert((atoms.min(reversed), DihedralKind::Proper)) {
+                    topology.add_dihedral(atoms, DihedralKind::Proper)?;
+                }
+                terms.push(PotentialTerm::DihedralRyckaertBellemans {
                     atoms,
-                    kind,
-                    force_constant_kj_per_mol: dihedral.force_constant,
-                    periodicity: dihedral.multiplicity,
-                    phase: Angle::new(dihedral.phase_degrees.to_radians()),
+                    coefficients_kj_per_mol: dihedral.coefficients,
                     source: dihedral.source.clone(),
                 });
             }
+            for dihedral in &molecule.tabulated {
+                let atoms = dihedral.atoms.map(|atom| local_to_global[atom]);
+                let reversed = [atoms[3], atoms[2], atoms[1], atoms[0]];
+                if topology_dihedrals.insert((atoms.min(reversed), DihedralKind::Proper)) {
+                    topology.add_dihedral(atoms, DihedralKind::Proper)?;
+                }
+                tabulated_dihedrals.push(GromacsTabulatedDihedral {
+                    atoms,
+                    table: dihedral.table,
+                    scale: dihedral.scale,
+                    source: dihedral.source.clone(),
+                });
+            }
+            position_restraints.extend(molecule.position_restraints.iter().map(|restraint| {
+                GromacsPositionRestraint {
+                    atom: local_to_global[restraint.atom],
+                    potential: restraint.potential,
+                    source: restraint.source.clone(),
+                }
+            }));
             for constraint in &molecule.constraints {
                 let first = local_to_global[constraint.first];
                 let second = local_to_global[constraint.second];
@@ -200,7 +277,21 @@ pub(crate) fn expand(
                 }
                 topology.add_constraint(first, second, Length::new(constraint.distance))?;
             }
+            for site in &molecule.virtual_sites {
+                let atom = local_to_global[site.atom];
+                let parents = site
+                    .parents
+                    .iter()
+                    .map(|parent| local_to_global[*parent])
+                    .collect::<Vec<_>>();
+                topology.add_virtual_site_with_geometry(atom, parents, site.geometry.clone())?;
+            }
 
+            let listed_exclusions = molecule
+                .exclusions
+                .iter()
+                .map(|(first, second)| pair_key(*first, *second))
+                .collect::<HashSet<_>>();
             let mut explicit_pairs = HashMap::<(usize, usize), &super::parse::RawPair>::new();
             for pair in &molecule.pairs {
                 let key = pair_key(pair.first, pair.second);
@@ -212,10 +303,17 @@ pub(crate) fn expand(
                         pair.second + 1
                     )));
                 }
-                if distances.get(&key) != Some(&3) {
-                    return Err(MolError::invalid(
-                        "GROMACS pairs in this subset must be 1-4 pairs",
-                    ));
+                let excluded = listed_exclusions.contains(&key)
+                    || distances
+                        .get(&key)
+                        .is_some_and(|distance| *distance <= molecule.nrexcl);
+                if !excluded {
+                    return Err(MolError::unsupported(format!(
+                        "molecule {}: pair {} {} is not excluded, so GROMACS would add it to the ordinary interaction instead of replacing that",
+                        molecule.name,
+                        pair.first + 1,
+                        pair.second + 1
+                    )));
                 }
             }
             // gen-pairs only supplies parameters for pairs listed in [ pairs ]; it
@@ -381,6 +479,8 @@ pub(crate) fn expand(
 
     let hamiltonian = Hamiltonian {
         terms,
+        cmap_grids,
+        torsion_tables: Vec::new(),
         pairwise: Some(pairwise),
         nonbonded: NonbondedRules {
             combination_rule,
@@ -395,6 +495,7 @@ pub(crate) fn expand(
             boundary: BoundaryCondition::Unknown,
             long_range_electrostatics: LongRangeElectrostatics::Unknown,
             cutoff: None,
+            pme: None,
             force_switch: ForceSwitch::None,
             lj_potential_switch: PotentialSwitch::None,
             coulomb_potential_switch: PotentialSwitch::None,
@@ -436,6 +537,8 @@ pub(crate) fn expand(
             })
             .collect(),
         molecule_instances,
+        position_restraints,
+        tabulated_dihedrals,
         warnings: vec![
             "MDP settings were not applied; boundary and long-range electrostatics remain unknown"
                 .to_owned(),
@@ -567,24 +670,5 @@ fn infer_element(name: &str) -> Option<String> {
 }
 
 fn element_from_atomic_number(number: u16) -> Option<String> {
-    let symbol = match number {
-        1 => "H",
-        6 => "C",
-        7 => "N",
-        8 => "O",
-        9 => "F",
-        11 => "Na",
-        12 => "Mg",
-        15 => "P",
-        16 => "S",
-        17 => "Cl",
-        19 => "K",
-        20 => "Ca",
-        26 => "Fe",
-        30 => "Zn",
-        35 => "Br",
-        53 => "I",
-        _ => return None,
-    };
-    Some(symbol.to_owned())
+    mol_core::element_symbol(u8::try_from(number).ok()?).map(str::to_owned)
 }

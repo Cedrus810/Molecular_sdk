@@ -1,41 +1,17 @@
 //! PDB text adapter for the explicitly supported coordinate-model subset.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 
-use mol_core::{
-    BondOrder, Cell, Diagnostic, DiagnosticCode, Frame, MolError, MolResult, Periodicity,
-};
+use mol_core::{BondOrder, Cell, Diagnostic, DiagnosticCode, Frame, MolError, MolResult};
 
+pub use crate::altloc::{AltLocChoice, AltLocPolicy};
+
+use crate::amber::cell_from_lengths_angles;
 use crate::{
-    Capabilities, Format, MetadataBond, ParticleMetadata, ReadStatus, StructureMetadata,
+    altloc, Capabilities, Format, MetadataBond, ParticleMetadata, ReadStatus, StructureMetadata,
     TrajectoryReader, TrajectoryWriter, WriteSummary,
 };
-
-/// How atoms with alternate locations are read.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AltLocPolicy {
-    /// Fail rather than pick a conformer silently.
-    #[default]
-    Reject,
-    /// Keep the conformer with the highest mean occupancy in each residue; the
-    /// first label wins a tie.
-    HighestOccupancy,
-    /// Keep this label, or the highest occupancy in residues that lack it.
-    Label(char),
-}
-
-/// The conformer kept for one residue.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AltLocChoice {
-    pub chain_id: Option<String>,
-    pub residue_number: Option<i32>,
-    pub insertion_code: Option<char>,
-    pub label: char,
-    /// Mean occupancy of the atoms with this label.
-    pub occupancy: f64,
-    pub rejected: Vec<char>,
-}
 
 pub struct PdbReader<R> {
     reader: R,
@@ -145,81 +121,6 @@ impl<R: BufRead> PdbReader<R> {
         ReadStatus::Truncated
     }
 
-    /// Keeps one conformer per residue and returns the serials of dropped atoms.
-    fn apply_alternate_locations(
-        &mut self,
-        positions: &mut Vec<f64>,
-        alternates: &[(Option<char>, f64)],
-        particles: &mut Vec<ParticleMetadata>,
-    ) -> HashSet<u32> {
-        type ResidueKey = (Option<String>, Option<i32>, Option<char>);
-        let key = |particle: &ParticleMetadata| -> ResidueKey {
-            (
-                particle.chain_id.clone(),
-                particle.residue_number,
-                particle.insertion_code,
-            )
-        };
-        // Occupancy sum and atom count per label, in label order.
-        let mut residues = HashMap::<ResidueKey, BTreeMap<char, (f64, usize)>>::new();
-        let mut order = Vec::new();
-        for (particle, (label, occupancy)) in particles.iter().zip(alternates) {
-            if let Some(label) = label {
-                let labels = residues.entry(key(particle)).or_insert_with(|| {
-                    order.push(key(particle));
-                    BTreeMap::new()
-                });
-                let total = labels.entry(*label).or_default();
-                total.0 += occupancy;
-                total.1 += 1;
-            }
-        }
-        let mut chosen = HashMap::new();
-        self.choices.clear();
-        for residue in order {
-            let mut labels = residues[&residue]
-                .iter()
-                .map(|(label, (sum, count))| (*label, sum / *count as f64))
-                .collect::<Vec<_>>();
-            // A stable sort leaves equal occupancies in label order.
-            labels.sort_by(|first, second| second.1.total_cmp(&first.1));
-            let requested = match self.alternate_locations {
-                AltLocPolicy::Label(wanted) => labels.iter().find(|(label, _)| *label == wanted),
-                _ => None,
-            };
-            let (label, occupancy) = *requested.unwrap_or(&labels[0]);
-            self.choices.push(AltLocChoice {
-                chain_id: residue.0.clone(),
-                residue_number: residue.1,
-                insertion_code: residue.2,
-                label,
-                occupancy,
-                rejected: labels
-                    .iter()
-                    .map(|(other, _)| *other)
-                    .filter(|other| *other != label)
-                    .collect(),
-            });
-            chosen.insert(residue, label);
-        }
-
-        let mut dropped = HashSet::new();
-        let mut kept_particles = Vec::with_capacity(particles.len());
-        let mut kept_positions = Vec::with_capacity(positions.len());
-        for (index, particle) in particles.drain(..).enumerate() {
-            let label = alternates[index].0;
-            if label.is_none() || label == chosen.get(&key(&particle)).copied() {
-                kept_positions.extend_from_slice(&positions[index * 3..index * 3 + 3]);
-                kept_particles.push(particle);
-            } else {
-                dropped.extend(particle.source_number);
-            }
-        }
-        *particles = kept_particles;
-        *positions = kept_positions;
-        dropped
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn finish_frame(
         &mut self,
@@ -234,7 +135,13 @@ impl<R: BufRead> PdbReader<R> {
             return Err(self.malformed("PDB model contains no atoms", self.line_number));
         }
         let dropped = if alternates.iter().any(|(label, _)| label.is_some()) {
-            self.apply_alternate_locations(&mut positions, alternates, &mut metadata.particles)
+            altloc::select_alternates(
+                &mut positions,
+                alternates,
+                &mut metadata.particles,
+                self.alternate_locations,
+                &mut self.choices,
+            )
         } else {
             self.choices.clear();
             HashSet::new()
@@ -334,33 +241,7 @@ impl<R: BufRead> TrajectoryReader for PdbReader<R> {
     }
 
     fn warnings(&self) -> Vec<String> {
-        self.choices
-            .iter()
-            .map(|choice| {
-                let rejected = choice
-                    .rejected
-                    .iter()
-                    .map(char::to_string)
-                    .collect::<Vec<_>>();
-                format!(
-                    "alternate locations: chain {} residue {}{} kept {} (occupancy {:.2}), dropped {}",
-                    choice.chain_id.as_deref().unwrap_or("-"),
-                    choice
-                        .residue_number
-                        .map_or_else(|| "-".to_owned(), |number| number.to_string()),
-                    choice
-                        .insertion_code
-                        .map_or_else(String::new, |code| code.to_string()),
-                    choice.label,
-                    choice.occupancy,
-                    if rejected.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        rejected.join(", ")
-                    }
-                )
-            })
-            .collect()
+        altloc::warnings(&self.choices)
     }
 }
 
@@ -379,6 +260,7 @@ impl<R: BufRead> PdbReader<R> {
         let mut connections = Vec::new();
         let mut saw_record = false;
         let mut in_model = false;
+        let mut own_cell = None::<Cell>;
         loop {
             let Some(record) = self.read_line().map_err(crate::trajectory::io_error)? else {
                 if in_model {
@@ -494,12 +376,14 @@ impl<R: BufRead> PdbReader<R> {
                         chain_id: (!chain.is_empty()).then(|| chain.to_owned()),
                         source_number: Some(serial),
                         formal_charge: None,
+                        canonical: None,
                     });
                     positions.extend_from_slice(&coordinates);
                 }
                 "CRYST1" => {
                     let cell = parse_cryst1(self, &record, number)?;
-                    if parsed.cell().is_some_and(|previous| {
+                    // The cell of an earlier model may change, as under constant pressure.
+                    if own_cell.is_some_and(|previous| {
                         previous
                             .vectors
                             .iter()
@@ -511,6 +395,7 @@ impl<R: BufRead> PdbReader<R> {
                     }
                     parsed.set_cell(Some(cell))?;
                     self.cell = Some(cell);
+                    own_cell = Some(cell);
                     saw_record = true;
                 }
                 "CONECT" => {
@@ -800,6 +685,7 @@ impl<W: Write> TrajectoryWriter for PdbWriter<W> {
                 .map(|(index, name)| ParticleMetadata {
                     source_number: Some(index as u32 + 1),
                     residue_number: Some(index as i32 + 1),
+                    canonical: None,
                     ..ParticleMetadata::new(name.clone())
                 })
                 .collect(),
@@ -848,7 +734,7 @@ fn parse_cryst1<R: BufRead>(reader: &PdbReader<R>, line: &str, number: usize) ->
     let lengths = [
         reader.number(line, 6, 15, number, "cell length a")? / 10.0,
         reader.number(line, 15, 24, number, "cell length b")? / 10.0,
-        reader.number(line, 24, 31, number, "cell length c")? / 10.0,
+        reader.number(line, 24, 33, number, "cell length c")? / 10.0,
     ];
     let alpha = reader
         .number(line, 33, 40, number, "cell angle alpha")?
@@ -859,30 +745,8 @@ fn parse_cryst1<R: BufRead>(reader: &PdbReader<R>, line: &str, number: usize) ->
     let gamma = reader
         .number(line, 47, 54, number, "cell angle gamma")?
         .to_radians();
-    if lengths.iter().any(|value| *value <= 0.0)
-        || [alpha, beta, gamma]
-            .iter()
-            .any(|angle| !(0.0..std::f64::consts::PI).contains(angle))
-    {
-        return Err(reader.malformed("invalid PDB CRYST1 lengths or angles", number));
-    }
-    let [a, b, c] = lengths;
-    let sin_gamma = gamma.sin();
-    let cx = c * beta.cos();
-    let cy = c * (alpha.cos() - beta.cos() * gamma.cos()) / sin_gamma;
-    let cz_squared = c * c - cx * cx - cy * cy;
-    if cz_squared <= 0.0 {
-        return Err(reader.malformed("PDB CRYST1 defines a degenerate cell", number));
-    }
-    Cell::new(
-        [
-            [a, 0.0, 0.0],
-            [b * gamma.cos(), b * sin_gamma, 0.0],
-            [cx, cy, cz_squared.sqrt()],
-        ],
-        [Periodicity::Periodic; 3],
-    )
-    .map_err(|error| reader.malformed(error.to_string(), number))
+    cell_from_lengths_angles(lengths, [alpha, beta, gamma])
+        .map_err(|error| reader.malformed(error.to_string(), number))
 }
 
 #[cfg(test)]
@@ -914,6 +778,35 @@ mod tests {
         assert_eq!(metadata.bonds[0].first, 0);
         assert_eq!(metadata.bonds[0].second, 1);
         assert_eq!(reader.read_into(&mut frame).unwrap(), ReadStatus::End);
+    }
+
+    /// Each length fills nine columns; dropping the last two turned 52.766 into 52.7.
+    #[test]
+    fn reads_every_digit_of_the_cell_lengths() {
+        let text = MODEL.replace("10.000   10.000   10.000", "10.123  110.456  152.766");
+        let mut frame = Frame::empty();
+        PdbReader::new(Cursor::new(text))
+            .read_frame(&mut frame)
+            .unwrap();
+        let vectors = frame.cell().unwrap().vectors;
+        for (axis, expected) in [1.0123, 11.0456, 15.2766].into_iter().enumerate() {
+            assert!((vectors[axis][axis] - expected).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn every_model_may_have_its_own_cell() {
+        let larger = MODEL.replace("10.000   10.000   10.000", "11.000   10.000   10.000");
+        let mut reader = PdbReader::new(Cursor::new(format!("{MODEL}{larger}")));
+        let mut frame = Frame::empty();
+        for edge in [1.0, 1.1] {
+            assert_eq!(reader.read_into(&mut frame).unwrap(), ReadStatus::Ready);
+            assert!((frame.cell().unwrap().vectors[0][0] - edge).abs() < 1.0e-12);
+        }
+        // Two different cells for one model contradict each other.
+        let line = larger.lines().nth(1).unwrap();
+        let mut reader = PdbReader::new(Cursor::new(format!("{line}\n{MODEL}")));
+        assert!(reader.read_into(&mut frame).is_err());
     }
 
     #[test]
