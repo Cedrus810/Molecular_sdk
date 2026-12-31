@@ -17,6 +17,9 @@ pub enum SystemFormat {
     GromacsTopology,
     OpenMmSystemXml,
     AmberPrmtopInpcrd,
+    CharmmPsf,
+    /// Parameters assigned from a force field; never read from or written to a file.
+    ForceField,
 }
 
 impl SystemFormat {
@@ -25,11 +28,13 @@ impl SystemFormat {
             Self::GromacsTopology => "gromacs_topology",
             Self::OpenMmSystemXml => "openmm_system_xml",
             Self::AmberPrmtopInpcrd => "amber_prmtop_inpcrd",
+            Self::CharmmPsf => "charmm_psf",
+            Self::ForceField => "force_field",
         }
     }
 
     pub const fn reader_implemented(self) -> bool {
-        true
+        !matches!(self, Self::ForceField)
     }
 
     pub const fn writer_implemented(self) -> bool {
@@ -48,6 +53,7 @@ impl SystemFormat {
             "prmtop" | "parm7" => Some(Self::AmberPrmtopInpcrd),
             "xml" => Some(Self::OpenMmSystemXml),
             "top" | "itp" => Some(Self::GromacsTopology),
+            "psf" => Some(Self::CharmmPsf),
             _ => None,
         }
     }
@@ -77,6 +83,7 @@ pub enum LossKind {
     CellOrientation,
     CoordinateMetadata,
     Coordinates,
+    PositionRestraints,
 }
 
 impl LossKind {
@@ -96,6 +103,7 @@ impl LossKind {
             Self::CellOrientation => "cell-orientation",
             Self::CoordinateMetadata => "coordinate-metadata",
             Self::Coordinates => "coordinates",
+            Self::PositionRestraints => "position-restraints",
         }
     }
 }
@@ -119,6 +127,7 @@ impl std::str::FromStr for LossKind {
             "cell-orientation" => Ok(Self::CellOrientation),
             "coordinate-metadata" => Ok(Self::CoordinateMetadata),
             "coordinates" => Ok(Self::Coordinates),
+            "position-restraints" => Ok(Self::PositionRestraints),
             _ => Err(format!("unknown loss kind {value}")),
         }
     }
@@ -225,10 +234,22 @@ pub struct ConversionSummary {
     pub virtual_sites: usize,
     pub bond_terms: usize,
     pub angle_terms: usize,
+    #[serde(default)]
+    pub urey_bradley_terms: usize,
+    #[serde(default)]
+    pub improper_harmonic_terms: usize,
     pub dihedral_terms: usize,
+    #[serde(default)]
+    pub ryckaert_bellemans_terms: usize,
+    #[serde(default)]
+    pub tabulated_dihedral_terms: usize,
+    #[serde(default)]
+    pub position_restraint_terms: usize,
     pub lj_terms: usize,
     /// Explicit LJ126 and Coulomb terms, such as 1-4 exceptions.
     pub coulomb_terms: usize,
+    #[serde(default)]
+    pub cmap_terms: usize,
     /// Atoms with pairwise nonbonded parameters.
     #[serde(default)]
     pub pairwise_atoms: usize,

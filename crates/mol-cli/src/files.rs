@@ -14,6 +14,32 @@ pub struct PendingFile {
     committed: bool,
 }
 
+/// A group of outputs that becomes visible only when all of them succeed.
+#[derive(Default)]
+pub struct PendingGroup {
+    files: Vec<(PendingFile, PathBuf)>,
+}
+
+impl PendingGroup {
+    pub fn push(&mut self, pending: PendingFile, output: &Path) {
+        self.files.push((pending, output.to_path_buf()));
+    }
+
+    pub fn commit(self) -> Result<(), AppError> {
+        let mut committed = Vec::new();
+        for (pending, output) in self.files {
+            if let Err(error) = pending.commit(&output) {
+                for path in committed {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(error);
+            }
+            committed.push(output);
+        }
+        Ok(())
+    }
+}
+
 impl PendingFile {
     pub fn create(output: &Path) -> Result<Self, AppError> {
         let mut pending = Self::create_path(output)?;
@@ -57,9 +83,13 @@ impl PendingFile {
     }
 
     pub fn commit(mut self, output: &Path) -> Result<(), AppError> {
-        if let Some(file) = self.file.as_mut() {
-            file.sync_all()?;
-            file.flush()?;
+        match self.file.as_mut() {
+            Some(file) => {
+                file.flush()?;
+                file.sync_all()?;
+            }
+            // Written by path; make sure the content reached the disk.
+            None => fs::File::open(&self.path)?.sync_all()?,
         }
         drop(self.file.take());
         fs::hard_link(&self.path, output).map_err(|error| {

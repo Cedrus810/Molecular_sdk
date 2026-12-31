@@ -1,7 +1,7 @@
-use mol_core::{Cell, Frame, MolError, MolResult};
+use mol_core::{Cell, Frame, MolError, MolResult, CELL_MATCH_TOLERANCE_NM};
 use mol_model::{
-    BoundaryCondition, CombinationRule, DihedralKind, ForceSwitch, LongRangeElectrostatics,
-    PotentialSwitch, PotentialTerm,
+    ryckaert_bellemans_as_periodic, BoundaryCondition, CombinationRule, DihedralKind, ForceSwitch,
+    LongRangeElectrostatics, PotentialSwitch, PotentialTerm, VirtualSite, VirtualSiteGeometry,
 };
 
 use crate::{
@@ -26,24 +26,43 @@ impl ConversionPlanner {
                 "conversion coordinate and structure atom counts disagree",
             ));
         }
+        let mut cell_precision_warning = None;
         if let (Some(expected), Some(actual)) = (
             request.cell,
             request.coordinates.as_ref().and_then(Frame::cell),
         ) {
-            if expected
+            let different = expected
                 .vectors
                 .iter()
                 .flatten()
                 .zip(actual.vectors.iter().flatten())
-                .any(|(left, right)| (left - right).abs() > 1.0e-9)
-            {
+                .any(|(left, right)| (left - right).abs() > 0.0);
+            let matches = expected
+                .vectors
+                .iter()
+                .flatten()
+                .zip(actual.vectors.iter().flatten())
+                .all(|(left, right)| (left - right).abs() <= CELL_MATCH_TOLERANCE_NM);
+            if !matches {
                 return Err(MolError::invalid(
                     "conversion topology and coordinate cells disagree",
                 ));
             }
+            if different {
+                cell_precision_warning = Some(
+                    "topology and coordinate cells differ within file precision; using the topology cell"
+                        .to_owned(),
+                );
+            }
         }
 
         let mut plan = ConversionPlan::new(request.source, request.target);
+        if let Some(message) = cell_precision_warning {
+            plan.warnings.push(PlanIssue {
+                code: "cell_precision_matched".to_owned(),
+                message,
+            });
+        }
         plan.summary = summarize(request);
         push_mappings(request, &mut plan);
         push_unit_changes(request, &mut plan);
@@ -52,6 +71,16 @@ impl ConversionPlanner {
             SystemFormat::GromacsTopology => plan_gromacs(request, &mut plan),
             SystemFormat::OpenMmSystemXml => plan_openmm(request, &mut plan),
             SystemFormat::AmberPrmtopInpcrd => plan_amber(request, &mut plan),
+            SystemFormat::CharmmPsf => block(
+                &mut plan,
+                "charmm_psf_writer_unavailable",
+                "CHARMM PSF output is not implemented",
+            ),
+            SystemFormat::ForceField => block(
+                &mut plan,
+                "force_field_is_not_a_file_format",
+                "a parameterized system needs an engine file format as its target",
+            ),
         }
         plan.warnings.push(PlanIssue {
             code: "provenance_regenerated".to_owned(),
@@ -94,9 +123,35 @@ fn summarize(request: &ConversionRequest) -> ConversionSummary {
             .iter()
             .filter(|term| matches!(term, PotentialTerm::AngleHarmonic { .. }))
             .count(),
+        urey_bradley_terms: terms
+            .iter()
+            .filter(|term| matches!(term, PotentialTerm::UreyBradley { .. }))
+            .count(),
+        improper_harmonic_terms: terms
+            .iter()
+            .filter(|term| matches!(term, PotentialTerm::ImproperHarmonic { .. }))
+            .count(),
         dihedral_terms: terms
             .iter()
             .filter(|term| matches!(term, PotentialTerm::DihedralPeriodic { .. }))
+            .count(),
+        ryckaert_bellemans_terms: terms
+            .iter()
+            .filter(|term| matches!(term, PotentialTerm::DihedralRyckaertBellemans { .. }))
+            .count(),
+        tabulated_dihedral_terms: terms
+            .iter()
+            .filter(|term| matches!(term, PotentialTerm::DihedralTabulated { .. }))
+            .count(),
+        position_restraint_terms: terms
+            .iter()
+            .filter(|term| {
+                matches!(
+                    term,
+                    PotentialTerm::PositionRestraint { .. }
+                        | PotentialTerm::FlatBottomRestraint { .. }
+                )
+            })
             .count(),
         lj_terms: terms
             .iter()
@@ -105,6 +160,10 @@ fn summarize(request: &ConversionRequest) -> ConversionSummary {
         coulomb_terms: terms
             .iter()
             .filter(|term| matches!(term, PotentialTerm::NonbondedCoulomb { .. }))
+            .count(),
+        cmap_terms: terms
+            .iter()
+            .filter(|term| matches!(term, PotentialTerm::Cmap { .. }))
             .count(),
         pairwise_atoms: request
             .hamiltonian
@@ -195,7 +254,7 @@ fn target_field(target: SystemFormat, field: &str) -> &'static str {
             "exclusions" => "[ exclusions ]",
             "exceptions" => "[ pairs ]",
             "constraints" => "[ constraints ]",
-            "virtual_sites" => "unsupported",
+            "virtual_sites" => "[ virtual_sites2 ] / [ virtual_sites3 ]",
             "nonbonded" => "[ atomtypes ] / [ pairtypes ] / [ pairs ]",
             "cell" => "GRO box",
             "coordinates" => "GRO coordinates",
@@ -211,7 +270,7 @@ fn target_field(target: SystemFormat, field: &str) -> &'static str {
             "exclusions" => "NonbondedForce/Exceptions",
             "exceptions" => "NonbondedForce/Exceptions",
             "constraints" => "Constraints/Constraint",
-            "virtual_sites" => "unsupported in declared subset",
+            "virtual_sites" => "Particles/Particle/*Site",
             "nonbonded" => "NonbondedForce",
             "cell" => "PeriodicBoxVectors",
             "coordinates" => "not stored in System XML",
@@ -227,12 +286,13 @@ fn target_field(target: SystemFormat, field: &str) -> &'static str {
             "exclusions" => "NUMBER_EXCLUDED_ATOMS / EXCLUDED_ATOMS_LIST",
             "exceptions" => "SCEE_SCALE_FACTOR / SCNB_SCALE_FACTOR",
             "constraints" => "unsupported",
-            "virtual_sites" => "unsupported",
+            "virtual_sites" => "AMBER_ATOM_TYPE (EP) / zero-k EP-O bond",
             "nonbonded" => "CHARGE / NONBONDED_PARM_INDEX / LENNARD_JONES_A/BCOEF",
             "cell" => "BOX_DIMENSIONS or inpcrd box",
             "coordinates" => "inpcrd",
             _ => "unknown",
         },
+        SystemFormat::CharmmPsf | SystemFormat::ForceField => "unsupported",
     }
 }
 
@@ -280,6 +340,7 @@ fn push_unit_changes(request: &ConversionRequest, plan: &mut ConversionPlan) {
             if plan.summary.bond_terms
                 + plan.summary.angle_terms
                 + plan.summary.dihedral_terms
+                + plan.summary.cmap_terms
                 + plan.summary.lj_terms
                 + plan.summary.lj_type_pairs
                 > 0
@@ -292,6 +353,7 @@ fn push_unit_changes(request: &ConversionRequest, plan: &mut ConversionPlan) {
                     affected: plan.summary.bond_terms
                         + plan.summary.angle_terms
                         + plan.summary.dihedral_terms
+                        + plan.summary.cmap_terms
                         + plan.summary.lj_terms
                         + plan.summary.lj_type_pairs,
                 });
@@ -337,20 +399,40 @@ fn push_unit_changes(request: &ConversionRequest, plan: &mut ConversionPlan) {
                 });
             }
         }
+        SystemFormat::CharmmPsf | SystemFormat::ForceField => {}
     }
 }
 
 fn check_common_settings(request: &ConversionRequest, plan: &mut ConversionPlan) {
     let settings = &request.hamiltonian.settings;
     let rules = &request.hamiltonian.nonbonded;
-    if request.structure.atoms.iter().any(|atom| {
-        atom.mass
-            .is_none_or(|mass| !mass.as_da().is_finite() || mass.as_da() <= 0.0)
-    }) {
+    let virtual_site_atoms = request
+        .topology
+        .virtual_sites
+        .iter()
+        .map(|site| site.atom.index())
+        .collect::<std::collections::HashSet<_>>();
+    if request
+        .structure
+        .atoms
+        .iter()
+        .enumerate()
+        .any(|(index, atom)| {
+            atom.mass.is_none_or(|mass| {
+                if !mass.as_da().is_finite() {
+                    true
+                } else if virtual_site_atoms.contains(&index) {
+                    mass.as_da() != 0.0
+                } else {
+                    mass.as_da() <= 0.0
+                }
+            })
+        })
+    {
         block(
             plan,
             "invalid_atom_mass",
-            "every target format requires a positive finite atomic mass",
+            "ordinary atoms require a positive finite mass and virtual sites require zero mass",
         );
     }
     let mut unknown = Vec::new();
@@ -469,15 +551,21 @@ fn plan_gromacs(request: &ConversionRequest, plan: &mut ConversionPlan) {
             Some("retain bond orders in a separate chemical-structure adapter"),
         );
     }
-    if !request.topology.virtual_sites.is_empty() {
+    let unsupported_sites = request
+        .topology
+        .virtual_sites
+        .iter()
+        .filter(|site| !gromacs_supports_virtual_site(site))
+        .count();
+    if unsupported_sites > 0 {
         record_loss(
             plan,
             &request.policy,
             LossKind::VirtualSites,
             "topology.virtual_sites",
-            "virtual sites are outside the declared GROMACS subset",
-            request.topology.virtual_sites.len(),
-            Some("use an engine-specific virtual-site adapter and force-propagation validation"),
+            "GROMACS writer supports only 2-parent linear (type 1), 3-parent linear (type 1), and 3-parent out-of-plane (type 4) virtual sites with unit weight sum",
+            unsupported_sites,
+            Some("convert unsupported virtual-site geometries before targeting GROMACS"),
         );
     }
     let coordinate_losses = coordinate_metadata_count(request.coordinates.as_ref(), true);
@@ -565,15 +653,21 @@ fn plan_openmm(request: &ConversionRequest, plan: &mut ConversionPlan) {
             Some("preserve atom order and verify the torsion numerically in OpenMM"),
         );
     }
-    if !request.topology.virtual_sites.is_empty() {
+    let unsupported_sites = request
+        .topology
+        .virtual_sites
+        .iter()
+        .filter(|site| !openmm_supports_virtual_site(site))
+        .count();
+    if unsupported_sites > 0 {
         record_loss(
             plan,
             &request.policy,
             LossKind::VirtualSites,
             "topology.virtual_sites",
-            "virtual sites are outside the declared OpenMM subset",
-            request.topology.virtual_sites.len(),
-            Some("use an engine-specific virtual-site adapter and force-propagation validation"),
+            "OpenMM writer supports sites with two or three weights, OutOfPlaneSite with unit weight sum, and LocalCoordinatesSite",
+            unsupported_sites,
+            Some("convert unsupported virtual-site geometries before targeting OpenMM"),
         );
     }
     if request.coordinates.is_some() && !request.coordinates_preserved_separately {
@@ -585,6 +679,36 @@ fn plan_openmm(request: &ConversionRequest, plan: &mut ConversionPlan) {
             "OpenMM System XML does not store coordinates",
             request.structure.atoms.len(),
             Some("write coordinates through a separate OpenMM state/checkpoint adapter"),
+        );
+    }
+    if request
+        .hamiltonian
+        .terms
+        .iter()
+        .any(|term| matches!(term, PotentialTerm::Cmap { grid, .. } if request.hamiltonian.cmap_grids.get(*grid).is_some_and(|table| !table.size.is_multiple_of(2))))
+    {
+        block(
+            plan,
+            "unsupported_cmap_resolution",
+            "OpenMM CMAPTorsionForce conversion requires an even CMAP grid resolution",
+        );
+    }
+    let uneven = request.hamiltonian.terms.iter().any(|term| match term {
+        PotentialTerm::PositionRestraint {
+            force_constants_kj_per_mol_nm2: [x, y, z],
+            ..
+        } => x != y || y != z,
+        PotentialTerm::FlatBottomRestraint { axes, .. } => axes.contains(&false),
+        _ => false,
+    });
+    let skewed = effective_cell(request).is_some_and(|cell| {
+        (0..3).any(|row| (0..3).any(|column| row != column && cell.vectors[row][column] != 0.0))
+    });
+    if uneven && skewed && request.hamiltonian.settings.boundary == BoundaryCondition::Periodic {
+        block(
+            plan,
+            "unsupported_position_restraint",
+            "OpenMM cannot apply position restraints that differ between axes in a cell that is not rectangular",
         );
     }
     check_combination_rule(request, plan);
@@ -617,17 +741,18 @@ fn plan_amber(request: &ConversionRequest, plan: &mut ConversionPlan) {
         }
     }
     let mut chain_names = std::collections::HashSet::new();
+    let mut unrepresentable_chain_labels = Vec::new();
     let default_system_chain = request
         .structure
         .chains
         .iter()
         .all(|chain| chain.name == "SYSTEM");
     for (index, chain) in request.structure.chains.iter().enumerate() {
-        if chain.name.is_empty()
-            || !chain.name.is_ascii()
+        if !chain.name.is_ascii()
             || (chain.name.len() > 4 && !(default_system_chain && chain.name == "SYSTEM"))
-            || !chain_names.insert(chain.name.as_str())
         {
+            unrepresentable_chain_labels.push(format!("chain {} name", index + 1));
+        } else if chain.name.is_empty() || !chain_names.insert(chain.name.as_str()) {
             structural_losses.push(format!("chain {} name", index + 1));
         }
         let expected = format!("amber-{index}-{}", chain.name);
@@ -638,6 +763,20 @@ fn plan_amber(request: &ConversionRequest, plan: &mut ConversionPlan) {
         {
             structural_losses.push(format!("chain {} source identifier", index + 1));
         }
+    }
+    if !unrepresentable_chain_labels.is_empty() {
+        record_loss(
+            plan,
+            &request.policy,
+            LossKind::StructuralMetadata,
+            "RESIDUE_CHAINID",
+            format!(
+                "AMBER chain labels are limited to four ASCII characters; the entire optional field will be omitted rather than truncating: {}",
+                unrepresentable_chain_labels.join(", ")
+            ),
+            unrepresentable_chain_labels.len(),
+            Some("retain chain names in external structural metadata"),
+        );
     }
     if !structural_losses.is_empty() {
         record_loss(
@@ -682,29 +821,74 @@ fn plan_amber(request: &ConversionRequest, plan: &mut ConversionPlan) {
             Some("retain bond orders in a separate chemical-structure adapter"),
         );
     }
-    for (kind, count, field) in [
-        (
+    if !request.topology.constraints.is_empty() {
+        record_loss(
+            plan,
+            &request.policy,
             LossKind::Constraints,
-            request.topology.constraints.len(),
             "topology.constraints",
-        ),
-        (
+            "AMBER prmtop does not encode constraints; the writer approximates them as bonds and requires mdin ntc/ntf",
+            request.topology.constraints.len(),
+            Some("approve the constraint loss and set ntc/ntf in the AMBER run-control file"),
+        );
+    }
+    let unsupported_sites = request
+        .topology
+        .virtual_sites
+        .iter()
+        .filter(|site| !amber_supports_virtual_site(request, site))
+        .count();
+    if unsupported_sites > 0 {
+        record_loss(
+            plan,
+            &request.policy,
             LossKind::VirtualSites,
-            request.topology.virtual_sites.len(),
             "topology.virtual_sites",
-        ),
-    ] {
-        if count > 0 {
-            record_loss(
-                plan,
-                &request.policy,
-                kind,
-                field,
-                "this topology feature is outside the AMBER prmtop/inpcrd subset",
-                count,
-                Some("supply separate run-control or engine-specific virtual-site data"),
-            );
-        }
+            "AMBER extra-point writing supports only symmetric three-parent linear water virtual sites with O-H bond or constraint geometry",
+            unsupported_sites,
+            Some("supply separate engine-specific virtual-site data or target GROMACS/OpenMM"),
+        );
+    }
+    let restraints = plan.summary.position_restraint_terms;
+    if restraints > 0 {
+        record_loss(
+            plan,
+            &request.policy,
+            LossKind::PositionRestraints,
+            "hamiltonian.terms.position_restraint",
+            "AMBER prmtop does not store position restraints; they belong to mdin (ntr, restraintmask) and a reference file",
+            restraints,
+            Some("set ntr=1 in mdin; AMBER uses k (x - x0)^2, so halve the force constants"),
+        );
+    }
+    let tabulated = plan.summary.tabulated_dihedral_terms;
+    if tabulated > 0 {
+        block(
+            plan,
+            "unsupported_tabulated_dihedral",
+            format!("AMBER prmtop has no tabulated dihedrals, and the system has {tabulated}"),
+        );
+    }
+    let torsions = plan.summary.ryckaert_bellemans_terms;
+    if torsions > 0 {
+        let shift = request
+            .hamiltonian
+            .terms
+            .iter()
+            .map(|term| match term {
+                PotentialTerm::DihedralRyckaertBellemans {
+                    coefficients_kj_per_mol,
+                    ..
+                } => ryckaert_bellemans_as_periodic(coefficients_kj_per_mol).1,
+                _ => 0.0,
+            })
+            .sum::<f64>();
+        plan.warnings.push(PlanIssue {
+            code: "ryckaert_bellemans_as_periodic".to_owned(),
+            message: format!(
+                "{torsions} Ryckaert-Bellemans torsion(s) are written as periodic terms; forces are the same, and the energy is lower by the constant {shift:.6} kJ/mol"
+            ),
+        });
     }
     check_combination_rule(request, plan);
     check_amber_settings(request, plan);
@@ -739,32 +923,27 @@ fn plan_amber(request: &ConversionRequest, plan: &mut ConversionPlan) {
     });
 }
 
+/// OpenMM and AMBER files name no combination rule but Lorentz-Berthelot. The
+/// writers store the parameters of every type pair, so no energy changes.
 fn check_combination_rule(request: &ConversionRequest, plan: &mut ConversionPlan) {
     if request.hamiltonian.nonbonded.combination_rule != CombinationRule::LorentzBerthelot {
-        record_loss(
-            plan,
-            &request.policy,
-            LossKind::NonbondedCombinationRule,
-            "hamiltonian.nonbonded.combination_rule",
-            "the declared target subset uses Lorentz-Berthelot mixing",
-            1,
-            Some(
-                "materialize every ordinary pair as an explicit exception; this is O(N^2) and changes pair classification",
-            ),
-        );
+        plan.warnings.push(PlanIssue {
+            code: "combination_rule_as_type_pairs".to_owned(),
+            message:
+                "geometric Lennard-Jones mixing is written as parameters for every atom-type pair"
+                    .to_owned(),
+        });
     }
 }
 
 /// OpenMM stores sigma and epsilon per particle, so type pairs whose parameters
 /// differ from the mixed values (GROMACS `nonbond_params`, NBFIX) are lost.
+/// `NonbondedForce` cannot hold type-pair overrides, so the writer adds a custom
+/// force for them.
 fn check_openmm_type_pairs(request: &ConversionRequest, plan: &mut ConversionPlan) {
-    let rules = &request.hamiltonian.nonbonded;
     let Some(pairwise) = &request.hamiltonian.pairwise else {
         return;
     };
-    if rules.combination_rule != CombinationRule::LorentzBerthelot {
-        return; // Reported by `check_combination_rule`.
-    }
     // AMBER tables carry nine significant digits in the A and B coefficients.
     let close = |actual: f64, expected: f64| (actual - expected).abs() <= 1.0e-6 * expected.abs();
     let mut overrides = 0;
@@ -787,21 +966,66 @@ fn check_openmm_type_pairs(request: &ConversionRequest, plan: &mut ConversionPla
         }
     }
     if overrides > 0 {
-        record_loss(
-            plan,
-            &request.policy,
-            LossKind::NonbondedCombinationRule,
-            "hamiltonian.pairwise.lj",
-            "atom-type pairs override Lorentz-Berthelot mixing",
-            overrides,
-            Some("express the overridden pairs as explicit exceptions or a custom force"),
-        );
+        plan.warnings.push(PlanIssue {
+            code: "openmm_custom_nonbonded_force".to_owned(),
+            message: format!(
+                "{overrides} atom-type pair(s) override Lorentz-Berthelot mixing; all Lennard-Jones interactions move to a CustomNonbondedForce"
+            ),
+        });
     }
 }
 
 fn check_openmm_settings(request: &ConversionRequest, plan: &mut ConversionPlan) {
     check_openmm_type_pairs(request, plan);
     let settings = &request.hamiltonian.settings;
+    if settings.long_range_electrostatics == LongRangeElectrostatics::Pme {
+        if let Some(pme) = settings.pme {
+            if pme.fourier_spacing_nm.is_some() {
+                record_loss(
+                    plan,
+                    &request.policy,
+                    LossKind::RunSettings,
+                    "settings.pme.fourier_spacing_nm",
+                    "OpenMM cannot preserve GROMACS fourierspacing directly",
+                    1,
+                    Some("supply explicit nx, ny, and nz values"),
+                );
+            }
+            if pme.interpolation_order.is_some_and(|order| order != 5) {
+                record_loss(
+                    plan,
+                    &request.policy,
+                    LossKind::RunSettings,
+                    "settings.pme.interpolation_order",
+                    "OpenMM PME uses fifth-order interpolation and cannot preserve another order",
+                    1,
+                    Some("use fifth-order interpolation after numerical validation"),
+                );
+            }
+            let grid_count = [pme.nx, pme.ny, pme.nz].into_iter().flatten().count();
+            if pme.beta_per_nm.is_none() && grid_count != 0 {
+                record_loss(
+                    plan,
+                    &request.policy,
+                    LossKind::RunSettings,
+                    "settings.pme.grid",
+                    "OpenMM cannot preserve PME grid dimensions without an explicit alpha",
+                    grid_count,
+                    Some("supply an explicit Ewald separation parameter"),
+                );
+            } else if pme.beta_per_nm.is_some() && grid_count != 0 && grid_count != 3 {
+                record_loss(
+                    plan,
+                    &request.policy,
+                    LossKind::RunSettings,
+                    "settings.pme.grid",
+                    "OpenMM PME requires all three grid dimensions or none",
+                    grid_count,
+                    Some("supply nx, ny, and nz together"),
+                );
+            }
+        }
+    }
     if settings.long_range_electrostatics == LongRangeElectrostatics::Cutoff {
         record_loss(
             plan,
@@ -840,15 +1064,15 @@ fn check_openmm_settings(request: &ConversionRequest, plan: &mut ConversionPlan)
             Some("use potential switching only after numerical validation"),
         );
     }
-    if settings.lj_potential_switch != settings.coulomb_potential_switch {
+    if settings.coulomb_potential_switch == PotentialSwitch::Switch {
         record_loss(
             plan,
             &request.policy,
             LossKind::RunSettings,
-            "settings.lj/coulomb_potential_switch",
-            "OpenMM applies one switching function to both Lennard-Jones and Coulomb interactions",
+            "settings.coulomb_potential_switch",
+            "OpenMM applies its switching function to Lennard-Jones interactions only",
             1,
-            Some("use the same potential-switching function for both interactions"),
+            Some("remove Coulomb switching after numerical validation"),
         );
     }
     if settings.dielectric_constant.is_some()
@@ -871,6 +1095,9 @@ fn check_openmm_settings(request: &ConversionRequest, plan: &mut ConversionPlan)
 fn check_amber_settings(request: &ConversionRequest, plan: &mut ConversionPlan) {
     let settings = &request.hamiltonian.settings;
     let mut unpreserved = Vec::new();
+    if settings.pme.is_some() {
+        unpreserved.push("PME parameters".to_owned());
+    }
     if settings.long_range_electrostatics != LongRangeElectrostatics::Unknown {
         unpreserved.push("long-range electrostatics".to_owned());
     }
@@ -938,25 +1165,7 @@ fn is_lower_triangular(cell: &Cell) -> bool {
 }
 
 fn atomic_number(element: &str) -> i64 {
-    match element {
-        "H" => 1,
-        "C" => 6,
-        "N" => 7,
-        "O" => 8,
-        "F" => 9,
-        "Na" => 11,
-        "Mg" => 12,
-        "P" => 15,
-        "S" => 16,
-        "Cl" => 17,
-        "K" => 19,
-        "Ca" => 20,
-        "Fe" => 26,
-        "Zn" => 30,
-        "Br" => 35,
-        "I" => 53,
-        _ => 0,
-    }
+    mol_core::atomic_number(element).map_or(0, i64::from)
 }
 
 fn check_amber_topology_classification(request: &ConversionRequest, plan: &mut ConversionPlan) {
@@ -1098,4 +1307,63 @@ fn block(plan: &mut ConversionPlan, code: &str, message: impl Into<String>) {
         code: code.to_owned(),
         message: message.into(),
     });
+}
+
+fn gromacs_supports_virtual_site(site: &VirtualSite) -> bool {
+    match &site.geometry {
+        VirtualSiteGeometry::Linear { weights }
+            if weights.len() == 2 && site.parents.len() == 2 =>
+        {
+            (weights[0] + weights[1] - 1.0).abs() <= 1.0e-12
+        }
+        VirtualSiteGeometry::Linear { weights }
+            if weights.len() == 3 && site.parents.len() == 3 =>
+        {
+            (weights[0] + weights[1] + weights[2] - 1.0).abs() <= 1.0e-12
+        }
+        VirtualSiteGeometry::OutOfPlane { weights, .. } if site.parents.len() == 3 => {
+            (weights[0] + weights[1] + weights[2] - 1.0).abs() <= 1.0e-12
+        }
+        _ => site.geometry.fixed_distance().is_some(),
+    }
+}
+
+fn openmm_supports_virtual_site(site: &VirtualSite) -> bool {
+    match &site.geometry {
+        VirtualSiteGeometry::Linear { weights } => {
+            matches!(weights.len(), 2 | 3) && site.parents.len() == weights.len()
+        }
+        VirtualSiteGeometry::OutOfPlane { weights, .. } if site.parents.len() == 3 => {
+            (weights[0] + weights[1] + weights[2] - 1.0).abs() <= 1.0e-12
+        }
+        VirtualSiteGeometry::LocalFrame { .. } => true,
+        _ => false,
+    }
+}
+
+fn amber_supports_virtual_site(request: &ConversionRequest, site: &VirtualSite) -> bool {
+    let VirtualSiteGeometry::Linear { weights } = &site.geometry else {
+        return false;
+    };
+    if weights.len() != 3
+        || site.parents.len() != 3
+        || (weights[1] - weights[2]).abs() > 1.0e-12
+        || (weights[0] + weights[1] + weights[2] - 1.0).abs() > 1.0e-12
+    {
+        return false;
+    }
+    let oh = pair(site.parents[0].index(), site.parents[1].index());
+    let has_oh_bond = request.hamiltonian.terms.iter().any(|term| {
+        matches!(
+            term,
+            PotentialTerm::BondHarmonic { atoms, .. }
+                if pair(atoms[0].index(), atoms[1].index()) == oh
+        )
+    });
+    let has_oh_constraint = request
+        .topology
+        .constraints
+        .iter()
+        .any(|constraint| pair(constraint.atoms[0].index(), constraint.atoms[1].index()) == oh);
+    has_oh_bond || has_oh_constraint
 }

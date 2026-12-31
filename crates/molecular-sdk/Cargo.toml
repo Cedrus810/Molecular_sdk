@@ -10,6 +10,7 @@ description.workspace = true
 mol-core.workspace = true
 mol-io.workspace = true
 mol-model.workspace = true
+mol-forcefield.workspace = true
 mol-convert.workspace = true
 mol-ops.workspace = true
 

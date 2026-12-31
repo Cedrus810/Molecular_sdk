@@ -2,6 +2,8 @@
 
 mod error;
 mod files;
+mod geometry;
+mod molecules;
 mod report;
 mod workflow;
 
@@ -10,8 +12,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::error::AppError;
+use crate::geometry::{rmsd_command, GeometryOptions, PlacementOptions, RmsdRequest};
 use crate::workflow::{
-    convert, inspect, validate, CommandOutput, GromacsMethodArg, InputOptions, OpenMmMethodArg,
+    convert, inspect, merge, parameterize, validate, CommandOutput, ConvertRequest,
+    ForceFieldOptions, InputOptions, MergeConflict, OutputOptions, SelectionArgs,
     SystemConvertOptions,
 };
 
@@ -42,11 +46,12 @@ enum Command {
         #[command(flatten)]
         options: InputOptions,
     },
-    /// Select and write a frame range.
+    /// Keep part of a trajectory or molecular system.
     Slice {
         input: PathBuf,
+        /// Frames as start:stop[:step], counted from zero, stop excluded.
         #[arg(long)]
-        frames: String,
+        frames: Option<String>,
         #[arg(short, long)]
         output: PathBuf,
         #[arg(long)]
@@ -55,42 +60,107 @@ enum Command {
         json: bool,
         #[command(flatten)]
         options: InputOptions,
-        #[arg(long, default_value_t = 1000.0)]
-        xtc_precision: f32,
+        #[command(flatten)]
+        output_options: OutputOptions,
+        #[command(flatten)]
+        selection: SelectionArgs,
+        #[command(flatten)]
+        system: SystemConvertOptions,
     },
-    /// Convert a trajectory between supported formats.
+    /// Convert a trajectory or molecular system between supported formats.
     Convert {
         input: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
         #[arg(long)]
-        coordinates: Option<PathBuf>,
+        report: Option<PathBuf>,
         #[arg(long)]
-        output_coordinates: Option<PathBuf>,
+        json: bool,
+        #[command(flatten)]
+        options: InputOptions,
+        #[command(flatten)]
+        output_options: OutputOptions,
+        #[command(flatten)]
+        selection: SelectionArgs,
+        #[command(flatten)]
+        system: SystemConvertOptions,
+    },
+    /// Repair, center, wrap, or fit the frames of a trajectory. The operations run in
+    /// the order whole, unwrap, center, wrap, fit.
+    Transform {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Frames as start:stop[:step], counted from zero, stop excluded.
         #[arg(long)]
-        output_mdp: Option<PathBuf>,
-        #[arg(long)]
-        mdp: Option<PathBuf>,
-        #[arg(long)]
-        include_dir: Vec<PathBuf>,
-        #[arg(long, value_delimiter = ',')]
-        allow_loss: Vec<molecular_sdk::LossKind>,
-        #[arg(long, value_enum)]
-        openmm_method: Option<OpenMmMethodArg>,
-        #[arg(long, value_enum)]
-        gromacs_method: Option<GromacsMethodArg>,
-        #[arg(long)]
-        cutoff_nm: Option<f64>,
-        #[arg(long)]
-        rf_dielectric: Option<f64>,
+        frames: Option<String>,
         #[arg(long)]
         report: Option<PathBuf>,
         #[arg(long)]
         json: bool,
         #[command(flatten)]
         options: InputOptions,
-        #[arg(long, default_value_t = 1000.0)]
-        xtc_precision: f32,
+        #[command(flatten)]
+        output_options: OutputOptions,
+        #[command(flatten)]
+        selection: SelectionArgs,
+        #[command(flatten)]
+        geometry: GeometryOptions,
+        #[command(flatten)]
+        placement: PlacementOptions,
+    },
+    /// Measure the deviation of --select from a reference after fitting --fit, which
+    /// defaults to the same atoms.
+    Rmsd {
+        input: PathBuf,
+        /// Frames as start:stop[:step], counted from zero, stop excluded.
+        #[arg(long)]
+        frames: Option<String>,
+        /// Compare the coordinates as they are.
+        #[arg(long, conflicts_with = "fit")]
+        no_fit: bool,
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        options: InputOptions,
+        #[command(flatten)]
+        selection: SelectionArgs,
+        #[command(flatten)]
+        geometry: GeometryOptions,
+    },
+    /// Merge molecular systems in the given order.
+    Merge {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Properties to take from the first system when the inputs disagree.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        use_first: Vec<MergeConflict>,
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        system: SystemConvertOptions,
+    },
+    /// Assign force-field parameters to a structure that has its hydrogens.
+    Parameterize {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        options: InputOptions,
+        #[command(flatten)]
+        force_field: ForceFieldOptions,
+        #[command(flatten)]
+        system: SystemConvertOptions,
     },
 }
 
@@ -100,7 +170,11 @@ fn main() -> std::process::ExitCode {
         Command::Inspect { json, .. }
         | Command::Validate { json, .. }
         | Command::Slice { json, .. }
-        | Command::Convert { json, .. } => *json,
+        | Command::Convert { json, .. }
+        | Command::Merge { json, .. }
+        | Command::Transform { json, .. }
+        | Command::Rmsd { json, .. }
+        | Command::Parameterize { json, .. } => *json,
     };
     match run(cli.command) {
         Ok(output) => {
@@ -148,52 +222,124 @@ fn run(command: Command) -> Result<CommandOutput, AppError> {
             report,
             json: _,
             options,
-            xtc_precision,
-        } => convert(
-            &input,
-            &output,
-            Some(&frames),
-            report.as_deref(),
-            options,
-            xtc_precision,
-            SystemConvertOptions::default(),
-        ),
+            output_options,
+            selection,
+            system,
+        } => {
+            if frames.is_none() && selection.select.is_none() {
+                return Err(AppError::new(
+                    2,
+                    "slice requires --frames, --select, or both",
+                ));
+            }
+            convert(ConvertRequest {
+                input: &input,
+                output: &output,
+                frames: frames.as_deref(),
+                report: report.as_deref(),
+                input_options: options,
+                output_options,
+                selection,
+                system,
+                transform: None,
+            })
+        }
         Command::Convert {
             input,
             output,
-            coordinates,
-            output_coordinates,
-            output_mdp,
-            mdp,
-            include_dir,
-            allow_loss,
-            openmm_method,
-            gromacs_method,
-            cutoff_nm,
-            rf_dielectric,
             report,
             json: _,
             options,
-            xtc_precision,
-        } => convert(
+            output_options,
+            selection,
+            system,
+        } => convert(ConvertRequest {
+            input: &input,
+            output: &output,
+            frames: None,
+            report: report.as_deref(),
+            input_options: options,
+            output_options,
+            selection,
+            system,
+            transform: None,
+        }),
+        Command::Transform {
+            input,
+            output,
+            frames,
+            report,
+            json: _,
+            options,
+            output_options,
+            selection,
+            geometry,
+            placement,
+        } => {
+            let moves = geometry.whole
+                || geometry.unwrap
+                || geometry.fit.is_some()
+                || placement.center.is_some()
+                || placement.wrap;
+            if !moves {
+                return Err(AppError::new(
+                    2,
+                    "transform requires --whole, --unwrap, --center, --wrap, or --fit",
+                ));
+            }
+            convert(ConvertRequest {
+                input: &input,
+                output: &output,
+                frames: frames.as_deref(),
+                report: report.as_deref(),
+                input_options: options,
+                output_options,
+                selection,
+                system: SystemConvertOptions::default(),
+                transform: Some((geometry, placement)),
+            })
+        }
+        Command::Rmsd {
+            input,
+            frames,
+            no_fit,
+            report,
+            json: _,
+            options,
+            selection,
+            geometry,
+        } => rmsd_command(RmsdRequest {
+            input: &input,
+            frames: frames.as_deref(),
+            report: report.as_deref(),
+            input_options: options,
+            selection,
+            geometry,
+            no_fit,
+        }),
+        Command::Merge {
+            inputs,
+            output,
+            use_first,
+            report,
+            json: _,
+            system,
+        } => merge(&inputs, &output, report.as_deref(), &use_first, &system),
+        Command::Parameterize {
+            input,
+            output,
+            report,
+            json: _,
+            options,
+            force_field,
+            system,
+        } => parameterize(
             &input,
             &output,
-            None,
             report.as_deref(),
             options,
-            xtc_precision,
-            SystemConvertOptions {
-                coordinates,
-                output_coordinates,
-                output_mdp,
-                mdp,
-                include_dirs: include_dir,
-                allow_loss,
-                openmm_method,
-                gromacs_method,
-                cutoff_nm,
-                rf_dielectric,
-            },
+            &force_field,
+            &system,
         ),
     }
 }
