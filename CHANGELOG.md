@@ -10,6 +10,9 @@
   minimum-image displacement/distance for orthogonal and triclinic cells.
 - Streaming XYZ reader/writer and format detection.
 - Streaming PDB and GRO readers/writers with structured text metadata.
+- Non-streaming mmCIF coordinate reader/writer with CIF syntax diagnostics,
+  author/canonical identifiers, multi-model support, alternate locations, cells,
+  and `_struct_conn` covalent/disulfide bonds.
 - Pure-Rust XTC reader/writer with classic XDR compression and quantization.
 - H5MD single-particle-group position adapter with streaming chunked writes,
   unit conversion, fixed/variable boxes, and structured diagnostics.
@@ -59,7 +62,136 @@
   boundary policies, virtual-site parent protection, dropped-term reports, and
   JSON-serializable slice reports.
 
+- TRR reader/writer in single and double precision with velocities and forces, and
+  DCD reader/writer covering CHARMM, NAMD, OpenMM, and X-PLOR headers, both byte
+  orders, fixed atoms, and triclinic cells.
+- `SystemMerger` with explicit cross-interaction rules, collision-free
+  renumbering, provenance reports, and per-pair LJ overrides.
+- Geometry: connectivity, whole-molecule reconstruction, molecule wrapping,
+  trajectory unwrapping, centers, RMSD, and proper-rotation superposition.
+- `mol slice`/`mol convert` accept `--select`, `--structure`, and `--drop`, slice
+  engine systems, and `mol merge` combines them.
+- C ABI (`mol-capi`), header-only C++17 wrapper, and zero-copy DLPack export with
+  frames that stay valid after later reads; `cargo xtask validate-native`.
+
+- `evaluate_reference_in_cell` supports LJ potential switching and GROMACS force
+  switching, checked against GROMACS and OpenMM.
+- PME run settings now preserve the Ewald coefficient, reciprocal grid,
+  GROMACS `fourierspacing`, and interpolation order in the IR. GROMACS and
+  OpenMM readers/writers round-trip the representable subset, and the conversion
+  planner reports unsupported PME fields instead of silently dropping them.
+- GROMACS `h-bonds`/`all-bonds` are materialized into explicit constraints,
+- Virtual-site geometry (2-parent/3-parent linear and 3-parent out-of-plane),
+  coordinate reconstruction, force propagation, and zero-mass validation across
+  `mol-model`, `mol-ops` (slice/merge), `mol-convert` strict planner, and
+  GROMACS/OpenMM/AMBER readers and writers. Validated against real AMBER,
+  GROMACS, and OpenMM engines on OPC (6 directions), TIP4P-Ew (6 directions),
+  TIP5P (OpenMM ↔ GROMACS), and a 1% weight perturbation negative control
+  (`validate-engines --require-all`: 62/62).
+  SETTLE waters are restored on write, constrained OpenMM bonds may omit harmonic
+  terms, and AMBER constraints are approximated as bonds with explicit
+  `ntc`/`ntf` warnings.
+- CMAP torsions: shared periodic grids (`Hamiltonian::cmap_grids`) and
+  `PotentialTerm::Cmap` with bicubic-spline energies and analytic forces, read
+  and written as AMBER `CMAP_*` sections, GROMACS `[cmaptypes]`/`[cmap]`, and
+  OpenMM `CMAPTorsionForce`, and carried through slicing, merging, and conversion
+  planning. An ff19SB alanine dipeptide matches AMBER, GROMACS, and OpenMM in all
+  six directions; transposed and half-period-shifted grids are detected
+  (`validate-engines --require-all`: 94/94).
+- GROMACS `_FF_AMBER_LEAP_ATOM_REORDERING` is applied during default dihedral
+  type lookup, including per-line define/undef state, matched-type orientation,
+  first-occurrence improper tracking, and fixed-center noncentral-atom sorting.
+  Real ff14SB 1UBQ topologies now load and match GROMACS/AMBER improper energies.
+- System conversion accepts `--constraints none|h-bonds`; hydrogen-containing
+  bonds become explicit constraints, AMBER sources warn when no mode is chosen,
+  and AMBER extra-point warnings are aggregated by count.
+- Full solvated ff19SB + OPC protein acceptance generates 1UBQ with 23 Na+/Cl-
+  pairs at run time, projects OPC water to rigid geometry, and compares all six
+  conversion directions plus constrained, slice/merge, and negative-control cases
+  (`validate-engines --require-all`: 107/107).
+- CHARMM reader for PSF, CRD, and parameter or stream files, with Urey-Bradley
+  terms, harmonic impropers, CMAP, separate 1-4 parameters, and NBFIX; CHAMBER
+  prmtop reading and writing. Energy terms match OpenMM and sander, and
+  `validate-engines` adds 41 cases (`--require-all`: 148/148).
+- C ABI and C++ access to engine systems: `mol_system_open` reads AMBER, GROMACS,
+  OpenMM, and CHARMM topologies, with AMBER coordinates and GROMACS run settings
+  optional, and exports charges, type-pair LJ tables, bonds, constraints,
+  exclusions, 1-4 exceptions, virtual sites, and run settings including PME.
+  Checked against ParmEd and OpenMM on seven systems.
+- `mol_minimum_image` and `MinimumImage` compute exact minimum images for many
+  displacements while inverting the cell once.
+- `load_parameters` loads a system without the inputs only conversion needs.
+- AMBER NetCDF reader for trajectories and restart files in pure Rust, without new
+  dependencies; restart files also work as AMBER coordinates. Values match
+  netCDF4-python and MDTraj on sander, cpptraj, and MDTraj output.
+- `TrajectoryReader::skip_frames` and `mol_reader_skip` pass over frames; AMBER
+  NetCDF jumps and XTC skips decompression.
+- SDF/MOL (V2000 and V3000) and MOL2 readers and writers for molecule libraries,
+  with bond orders, charges, isotopes, radicals, stereo marks, atom types, and
+  data items. `mol convert` and `mol inspect` accept them; losses need
+  `--drop chemistry`. Checked against RDKit, antechamber, and ParmEd.
+- `mol-forcefield` crate and `mol parameterize`: force-field libraries read from
+  OpenMM `ForceField` XML, residue templates and patches matched by elements and
+  bonds, fixed rule priorities, and a report of every template, type, rule,
+  conflict, and missing parameter with file and line. Checked against OpenMM and
+  tleap for ff14SB, ff19SB, CHARMM36, TIP3P, and OPC.
+- `perceive_bonds` finds covalent bonds from distances, with periodic cells.
+- `SmirnoffForceField` and `SmirnoffReader`: OpenFF `.offxml` force fields for small
+  molecules without residue templates, also through `mol parameterize`, with
+  `--charges` for partial charges from MOL2 or SDF. Every rule agrees with the
+  OpenFF toolkit for 5067 molecules, and energies with OpenFF Interchange.
+- `Pattern` parses the SMARTS subset of these rules and finds matches.
+- `atomic_number`, `element_symbol`, and `atomic_weight` cover all elements.
+- Ryckaert-Bellemans and Fourier dihedrals (GROMACS functions 3 and 5, OpenMM
+  `RBTorsionForce`), so OPLS-AA systems load and convert. AMBER output uses the
+  equivalent periodic terms.
+- GROMACS position restraints with `--restraint-coordinates` and
+  `--output-restraint-coordinates`; OpenMM output uses `CustomExternalForce`.
+- H5MD velocities, forces, particle names, residues, chains, and bonds; H5MD 1.1 and
+  GROMACS and MDAnalysis files; units with prefixes and powers; fixed-step storage;
+  particles whose order changes. `--h5md-precision single` for GROMACS.
+- Virtual sites at a fixed distance from their parent: OpenMM `LocalCoordinatesSite`,
+  GROMACS `2fd`, `3fd`, and `3fad`, and all SMIRNOFF `VirtualSites`, which match OpenFF
+  Interchange. In rigid molecules they convert to plain weights for every engine. C and
+  C++ get `mol_system_virtual_site_frame`.
+- Periodic CHARMM systems: `--box-nm`, or coordinates from PDB, GRO, and other formats
+  with a cell.
+- Atoms of split molecules are joined for AMBER and GROMACS output, with the source
+  order in the report.
+- Flat-bottom GROMACS position restraints in all eight geometries, also inverted, and
+  as `CustomExternalForce` in OpenMM.
+- GROMACS tabulated dihedrals (function 8) with `--table` and `--output-tables`; OpenMM
+  output evaluates the same cubic polynomials. C and C++ options take the tables too.
+- `mol transform` (`--whole`, `--unwrap`, `--center`, `--wrap`, `--fit`) and `mol rmsd`,
+  checked against `gmx trjconv` and `gmx rms`. `--structure` accepts prmtop, top, psf,
+  and System XML files for names, bonds, and masses.
+- `mol_convert_system` and C++ `convert_system` convert engine systems from file to
+  file; `mol_system_options` takes restraint references and a cell for CHARMM.
+- `cargo xtask fuzz` reads damaged variants of every fixture, `tests/properties.rs`
+  checks random frames and selections, and `cargo bench -p mol-benches` measures speed.
+
 ### Changed
+
+- **Breaking:** H5MD output names its particle group `system` instead of `all`.
+- **Breaking:** `TrajectoryWriteOptions` has `h5md_precision`, `SystemLoadOptions` has
+  `cell`, and `PreparedConversion` has `atom_order`.
+
+- **Breaking:** selection vocabulary v2 adds `resname`, `chain`, `index`,
+  `serial`, classes such as `protein` and `water`, ranges, ordering, and value
+  lists. `SelectionValue::Residue` became `Integer`; v1 expressions keep their
+  meaning.
+- **Breaking:** `Format` has the new variants `Trr` and `Dcd`.
+- An inpcrd box that differs from the prmtop box now replaces it with a warning
+  instead of stopping, because constant-pressure runs leave the prmtop box behind.
+- Type pairs that override Lorentz-Berthelot mixing no longer count as a loss for
+  OpenMM; they are written as a `CustomNonbondedForce`.
+- **Breaking:** `Format` has the new variant `Netcdf`, which can only be read.
+- **Breaking:** `Format` adds `Mmcif`; `ParticleMetadata` adds
+  `canonical: Option<CanonicalParticleIds>` for mmCIF label atom/asym/sequence/entity
+  identifiers. Existing struct literals need `canonical: None`.
+- CLI conversion reports list forces as a field and name the format that caused a
+  dropped field. Frames with forces are refused, instead of silently losing them,
+  when the output format cannot store forces.
 
 - **Breaking:** residue source numbers are `i32`, so negative numbers work in PDB,
   GRO, GROMACS, AMBER, and `resid` selections.
@@ -89,12 +221,53 @@
   constraints no longer cause a false structure/topology bond mismatch.
 - GROMACS GRO output substitutes deterministic atom/residue placeholders when
   the source format (such as OpenMM System XML) has no usable names.
+- GROMACS output preserves interleaved molecule-instance order instead of
+  merging non-adjacent identical molecules; non-contiguous molecules are rejected.
+- Cell comparisons across topology and coordinate files share the `1e-4` nm
+  file-precision tolerance and keep the topology cell with a warning.
+- GROMACS writing builds molecule/term indexes once instead of cloning the full
+  Hamiltonian for every molecule; the 25,911-atom probe writes in about 1.26 s.
+- AMBER `RESIDUE_CHAINID` is omitted entirely when any chain label exceeds four
+  ASCII characters, with a `StructuralMetadata` loss instead of truncation.
+- `validate-engines` compiles its OpenMM helper once and runs four cases at a time.
 - `validate-engines` locates OpenMM through `OPENMM_DIR` or `PATH`, reads sander
   forces from `forcedump.dat`, and uses valid GROMACS options. F13–F15 were
   corrected so real engines load them; F17/F18 add a tleap-generated system.
 
 ### Fixed
 
+- PDB trajectories whose cell changes from model to model, as `mol` itself writes them
+  for constant-pressure runs, were refused.
+- GRO files with a box of zeros, the GROMACS sign for no box, are read, and frames
+  without a cell are written that way.
+- Damaged or extreme input crashed the process instead of giving an error: `[ pairs ]`
+  lines with two fields, huge CHARMM CRD atom counts, deeply nested XML and selections,
+  selections with very long lists, and H5MD text that is not UTF-8.
+- `AmberSystemWriter` left out Ryckaert-Bellemans dihedrals without a word when it was
+  called directly; it now refuses them. `mol convert` always expanded them.
+- AMBER output lost the box section in prmtop for every periodic system that was not
+  cubic, without a message. Such files need to be written again.
+- prmtop files mark water as solvent.
+- GROMACS topologies whose `[ pairs ]` are not excluded are refused; the ordinary
+  interaction was dropped although GROMACS adds both. Pairs at any distance are accepted.
+- PDB `CRYST1`: the last two decimals of the c length were not read, so 52.766 A
+  became 52.7 A. Boxes converted from PDB files need to be regenerated.
+- AMBER output of four-point water without an H-H bond assumed the TIP4P angle and
+  misplaced the OPC virtual site; the angle or constraint of the model is used.
+- AMBER output keeps H-H constraints of rigid water as bonds instead of dropping
+  them, and accepts approved loss of bond orders.
+- `define` in GROMACS MDP files takes effect. It was ignored without notice, so
+  `-DPOSRES` lost the restraints and `-DFLEXIBLE` left water rigid.
+- Geometric Lennard-Jones mixing converts to OpenMM and AMBER; the planner called it
+  a loss and the writers refused it even when approved.
+- Flexible water of the GROMACS force fields loads; its B state repeats the A state.
+- AMBER output accepts approved loss of formal charges, so molecules from SDF files
+  can be written.
+- GROMACS and AMBER files keep the element of every atom; five partial element
+  tables knew 16 or 21 elements.
+- OpenMM switching functions apply to Lennard-Jones only; the reader also marked
+  Coulomb interactions as switched and the writer required it. OpenMM systems
+  with switching now convert to GROMACS `Potential-switch`, and back.
 - Periodic dihedral angles were offset by 180 degrees.
 - AMBER: packed atom indexes were off by one, bond and angle constants lacked the
   factor of two, and 1–4 pairs in the exclusion list were lost. Written prmtop
@@ -104,6 +277,16 @@
 - GROMACS force switching and OpenMM potential switching are no longer
   conflated. The AMBER planner accepts exception pairs that are a subset of
   proper dihedral 1-4 pairs.
+- PME parameters are no longer discarded by GROMACS/OpenMM I/O. OpenMM rejects
+  non-fifth-order interpolation, partial explicit grids, and GROMACS
+  `fourierspacing`; the planner reports the corresponding `RunSettings` losses.
+- The Cephes `p1evl` implementation used for `erf`/`erfc` had the wrong iteration
+  start, producing an incorrect GROMACS `ewald-rtol` and alpha. Standard-value
+  regressions now cover the error functions.
+- AMBER PME validation uses `skinnb=0` so its LJ direct sum matches the common
+  0.9 nm cutoff instead of the default 1.1 nm `cut + skinnb` range.
+- OpenMM no longer requires a harmonic term for a topology bond that is already
+  constrained, and GROMACS output omits the corresponding bond potential.
 - GRO velocities were scaled by ten on read and write.
 - PDB accepts all standard wwPDB records and repeated `CONECT` entries.
 - **Migration:** regenerate prmtop files and GRO files with velocities written by
@@ -111,6 +294,22 @@
 
 ### Validation
 
+- 2026-12-27 mmCIF: 307 workspace tests, formatting, strict Clippy, F01–F45 fixture
+  checks, C/C++ ASan+UBSan, and two real-RCSB ignored tests pass. Six entries match
+  their PDB atom metadata and coordinates; 1CBN/2PTC disulfides are counted; the
+  author/label residue-column swap is detected. Seven SDK-written files are read
+  back by Biopython 1.88 and OpenMM 8.5.2 with identical metadata and zero
+  coordinate difference, including the 100011-atom 8PHS entry.
+- 2026-12-26 constraints: 256 workspace tests, formatting, strict Clippy,
+  F01–F31 fixture checks, native C/C++ sanitizer checks, and all 47 real-engine
+  validation cases pass. GROMACS `h-bonds` differs by 0.015923 kJ/mol and
+  0.007419 kJ/(mol nm); GROMACS → OpenMM constrained conversion differs by
+  0.124527 and 0.156955. The retained-bond negative control is rejected.
+- 2026-12-26 PME: 249 workspace tests, formatting, strict Clippy, F01–F29 fixture
+  checks, native C/C++ sanitizer checks, and all 44 real-engine validation cases
+  pass. The AMBER PME path uses `skinnb=0` to match the common 0.9 nm LJ cutoff;
+  the Cephes `p1evl`/`erfc` implementation is corrected; PME cross-engine
+  tolerances are frozen from an order/grid/alpha sweep.
 - 176 workspace tests pass, including 14 Topology/Hamiltonian, 12 GROMACS, 11
   OpenMM, 14 AMBER, 15 conversion-planner, 4 molecular-sdk conversion, 24 CLI,
   3 xtask validation, 9 Selection, and 10 System Slice integration tests.
@@ -175,6 +374,10 @@
   forces; writing requires explicit step and physical time.
 - PDB alternate locations need an explicit choice; non-declared records are rejected;
   GRO cannot preserve chain identifiers, insertion codes, or bonds.
+- mmCIF is non-streaming and limited to coordinates, cells, author/canonical IDs,
+  alternate-location selection, and covalent/disulfide `_struct_conn` records.
+  Chemical component dictionaries, symmetry expansion, occupancy/B factors,
+  velocities, forces, and physical time are outside the subset.
 - Hamiltonian reference evaluation is quadratic and does not apply switching or
   PME. The GROMACS reader does not provide a writer or constraint solver; M07 validates one small source case.
 - The OpenMM reader/writer covers only the declared System XML subset and does

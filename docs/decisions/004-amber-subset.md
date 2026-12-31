@@ -28,7 +28,8 @@ box consistency.
 ### prmtop subset
 
 - Accept modern `%VERSION`/`%FLAG`/`%FORMAT` prmtop text; reject old-style
-  topologies, CHARMM/Chamber CMAP, AMOEBA, perturbation, and extra-point files.
+  topologies, AMOEBA, perturbation, and extra-point files. (CHAMBER files are
+  supported since 2026-12-28; see ADR 014.)
 - Require standard POINTERS, atom, residue, bond, angle, dihedral, exclusion,
   and Lennard-Jones flags. Optional atomic numbers, chain IDs, residue numbers,
   SCEE/SCNB, solvent pointers, and box dimensions are supported.
@@ -89,8 +90,12 @@ box consistency.
 - Validate ordinary and 1–4 Coulomb products against atomic charges and SCEE,
   and validate LJ sigma/epsilon against atom-type parameters and SCNB before
   generating A/B coefficients.
-- Write orthogonal boxes in prmtop. For a triclinic system, write a boxless
-  prmtop and preserve the lower-triangular cell in inpcrd.
+- Write every box in prmtop: `IFBOX` 1 for rectangular boxes, 2 for truncated
+  octahedra, 3 for others, whose remaining angles only inpcrd states. Until
+  2026-12-30 only cubic boxes were written and other systems lost the section
+  without a message; such prmtop files need to be written again.
+- `SOLVENT_POINTERS` counts everything from the first water on as solvent, like
+  tleap and ParmEd.
 - Reject constraints, virtual sites, CMAP, AMOEBA, perturbation, extra points,
   10–12 pairs, unsupported run settings, arbitrary formal charges, non-single
   bond orders, and names/type labels that do not fit four ASCII characters.

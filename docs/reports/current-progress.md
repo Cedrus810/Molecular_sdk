@@ -1,11 +1,14 @@
 # 当前进度与后续施工
 
-更新日期：2026-12-25  
-状态：第一批已实现并通过本地验证；第二批功能与 T10 本地验收已完成，XTC/H5MD 另有独立 C 互读；P2 的 M01 Topology、M02 Hamiltonian IR、M03 GROMACS、M04 OpenMM、M05 AMBER 读写子集、M06 严格转换规划器与 M07 独立验证工具已实现，M03–M05 的读取已通过小体系外部引擎单点对照；P2 收尾步骤 0–3 已完成代码收尾，三个写出器和六个跨格式方向的执行路径均已实现，AMBER 带水体系重复计数与 F23 SETTLE 校验问题已修复，六个方向的四构型真实引擎对照和三类参数负对照已全部通过；P3 E01 Selection DSL v1 与 E02 System Slice 已实现并通过本地验证；剩余缺口见第 5 节；musl 与跨平台矩阵待 CI 执行；不是 v0.1 或 v0.2 发布验收。
+更新日期：2026-12-30
+
+**接手入口**：[工作清单](../../TODO.md)。第 6 步真实体系总验收已通过（`validate-engines --require-all` 107/107，报告见 `target/engine-validation-protein.{json,md}`），P2 完成。第 7 步 mmCIF 已通过真实 RCSB 文件、PDB 对照和 Biopython/OpenMM 外部读回；下一步进入第 8 步 CHARMM。
+
+状态：第一批已实现并通过本地验证；第二批功能与 T10 本地验收已完成，XTC/H5MD 另有独立 C 互读；P2 的 M01 Topology、M02 Hamiltonian IR、M03 GROMACS、M04 OpenMM、M05 AMBER 读写子集、M06 严格转换规划器与 M07 独立验证工具已实现，M03–M05 的读取已通过小体系外部引擎单点对照；P2 收尾步骤 0–3 已完成代码收尾，三个写出器和六个跨格式方向的执行路径均已实现，AMBER 带水体系重复计数与 F23 SETTLE 校验问题已修复，六个方向的四构型真实引擎对照和三类参数负对照已全部通过；PME、约束和 improper 重排步骤已通过真实引擎验收；P3 E01–E06、P4-02 的 TRR/DCD 和 P4-03 的 mmCIF 已实现并通过本地及外部验证；剩余缺口见第 5 节；musl 与跨平台矩阵待 CI 执行；不是 v0.1 或 v0.2 发布验收。
 
 ## 1. 项目目标与当前定位
 
-Molecular SDK 的目标是提供 Rust 原生、语义保持的分子结构、轨迹、拓扑与力场数据基础设施，并由同一套原生实现服务 CLI、C/C++ 与调用方 Python 进程。P1 已交付结构/轨迹基础模型、XYZ/PDB/GRO/XTC/H5MD 流式读写、PBC 几何、CLI 工作流和纯 Rust HDF5/H5MD 验证；P2 已完成拓扑、显式 Hamiltonian IR、GROMACS/OpenMM/AMBER 读写子集、严格转换规划器、独立验证工具和六个跨格式方向的执行路径，六个方向的四构型真实引擎对照和三类参数负对照已全部通过；P3 已完成 Selection DSL v1 与 System Slice，CLI 选择和其他编辑能力仍在后续计划中。
+Molecular SDK 的目标是提供 Rust 原生、语义保持的分子结构、轨迹、拓扑与力场数据基础设施，并由同一套原生实现服务 CLI、C/C++ 与调用方 Python 进程。P1 已交付结构/轨迹基础模型、XYZ/PDB/GRO/XTC/H5MD 流式读写、PBC 几何、CLI 工作流和纯 Rust HDF5/H5MD 验证；P2 已完成拓扑、显式 Hamiltonian IR、GROMACS/OpenMM/AMBER 读写子集、严格转换规划器、独立验证工具和六个跨格式方向的执行路径，六个方向的四构型真实引擎对照和三类参数负对照已全部通过；P3 的选择、切片、合并、几何、C/C++ 接口和 DLPack 均已实现。
 
 ## 2. 已完成
 
@@ -23,12 +26,23 @@ Molecular SDK 的目标是提供 Rust 原生、语义保持的分子结构、轨
 | T10 发布验收 | 本地验收通过，CI 待执行 | 无 Python 构建、71 个测试、严格 Clippy、资源测试、发布打包与包内冒烟通过；musl/跨平台矩阵待 CI |
 | M01 Topology | 已实现并通过本地验证 | 键、角、二面角、排除/例外、约束、虚拟位点及 ID/引用/重复/依赖环校验 |
 | M02 Hamiltonian | 已实现并通过本地验证 | 显式谐和键/角、周期二面角、LJ126、Coulomb IR，运行设置及解析能量/力 |
-| M03 GROMACS | 已实现；小体系外部单点对照通过 | 受控 top/itp include 与宏、模板展开、排除/例外、显式非键项、组合规则 1/2/3 和 MDP 子集 |
+| M03 GROMACS | 已实现；小体系及 ff14SB 蛋白外部对照通过 | 受控 top/itp include 与宏、模板展开、排除/例外、显式非键项、组合规则 1/2/3、MDP 子集和 LEaP improper 重排 |
 | M04 OpenMM 读写 | 已实现；小体系及写出器外部对照通过 | System XML 读写、粒子/约束、谐和键角、周期扭转、NonbondedForce 0/1/2/4、例外和 CMMotionRemover |
 | M05 AMBER 读写 | 已实现；丙氨酸二肽读入和写出均与 sander 一致 | prmtop/inpcrd、packed 索引、排除/1–4 SCEE/SCNB、LJ A/B、盒一致性、速度和 IR 写出 |
 | M06 转换规划器 | 已实现并通过本地验证 | 严格策略、映射/单位/损失报告、显式近似许可、未知设置阻断和目标能力评估 |
 | M07 独立验证工具 | 已在三个真实引擎上运行并通过 | 三类引擎单点用例、两个 OpenMM 写出器用例、六个方向的四构型转换用例和三类参数负对照、原生工具检测、冻结容差、JSON/Markdown 报告和 `--require-all` |
 | E01 Selection DSL | 已实现并通过本地验证 | 强类型 AST、name/element/resid、布尔优先级、括号、通配符、缺失字段策略和行列诊断 |
+| E01 v2、E03 Merge、E04 Geometry | 已实现；切片加合并的带水体系由 sander 核对 | 选择语法 v2、CLI `--select` 与系统切片、`mol merge`、整分子复原、轨迹展开、对齐 |
+| E05 C/C++、E05a、E06 DLPack | 已实现；Linux 上通过 | `mol-capi`、头文件、C++ 封装、零拷贝只读张量、`cargo xtask validate-native` |
+| P4-02 TRR、DCD | 已实现；与 GROMACS、OpenMM、mdtraj、MDAnalysis 互读 | 单双精度 TRR，多种 DCD 头与盒编码 |
+| P4-03 mmCIF | 已实现；RCSB 真实文件、PDB 对照、Biopython/OpenMM 外部读回通过 | CIF 语法层、作者/规范编号、多模型、备选构象、盒子、`_struct_conn` 和 CLI/C ABI 接入 |
+| P4-05 CHARMM | 已实现；PSF 与 CHAMBER 的分项能量与 OpenMM、sander 一致，41 个引擎用例通过 | PSF、CRD、参数文件、CHAMBER 读写，[报告](v0.1/charmm.md) |
+| P4-01 力场赋参 | 第一阶段已实现；与 OpenMM、tleap 对照通过，5 个引擎用例 | OpenMM 力场 XML、残基模板、补丁、规则优先级与冲突报告、`mol parameterize`，[报告](v0.1/forcefield.md) |
+| P4-01 环境匹配 | 第二阶段已实现；5067 个分子的规则与 OpenFF 一致，3 个引擎用例 | OpenFF `.offxml`、SMARTS 子集、MDL 芳香性，电荷由输入给出，[报告](v0.1/smirnoff.md) |
+| GROMACS 补缺 | 已实现；OPLS-AA 蛋白与 GROMACS、OpenMM、sander 对照，5 个引擎用例 | RB 二面角、位置约束、MDP `define`、几何混合，[报告](v0.1/gromacs.md) 第 7 节 |
+| P4-03 MOL2、SDF | 已实现；与 RDKit、antechamber、ParmEd 对照通过 | 分子记录流、V2000/V3000、键级与化学信息、损失需明确同意，[报告](v0.1/mol2-sdf.md) |
+| P4-04 AMBER NetCDF | 已实现（只读）；与 netCDF4-python、MDTraj 逐值比较通过 | NetCDF-3 三种变体、重启文件、跳帧，[报告](v0.1/netcdf.md) |
+| SSTMap 接入 P0–P2 | 已实现；[清单](../plans/sstmap-integration-todo.md) | C ABI 只读 `mol_system`、批量最小镜像、跳帧 |
 | E02 System Slice | 已实现并通过本地验证 | `SystemSlicer`、原子/残基/链双向映射、结构/拓扑/Hamiltonian/帧重建、严格/显式丢弃边界策略、虚拟位点保护和 9 个集成测试 |
 
 首批详细证据见 [`v0.1/first-batch.md`](v0.1/first-batch.md)。P2 模型证据见 [`v0.1/p2-model.md`](v0.1/p2-model.md)，GROMACS 证据见 [`v0.1/gromacs.md`](v0.1/gromacs.md)，OpenMM 证据见 [`v0.1/openmm.md`](v0.1/openmm.md)，AMBER 证据见 [`v0.1/amber.md`](v0.1/amber.md)，转换规划器证据见 [`v0.1/conversion-planner.md`](v0.1/conversion-planner.md)，独立验证工具证据见 [`v0.1/independent-validation.md`](v0.1/independent-validation.md)，Selection DSL 证据见 [`v0.1/selection.md`](v0.1/selection.md)，System Slice 证据见 [`v0.1/slice.md`](v0.1/slice.md)。
@@ -146,6 +160,74 @@ E02 发布包生成 `target/package-e02-accepted/molecular-sdk-0.1.0-x86_64-unkn
 - `ConversionRequest` 新增 `coordinates_preserved_separately`；使用 `--output-coordinates` 时不再把坐标视为损失。非周期 AMBER 的 GRO 使用 2 nm 非周期占位盒并明确警告。
 - 新增 4 个库级转换测试和 3 个 CLI 测试；真实 OpenMM 转换读回能量 `-55.794249` kJ/mol、最大力误差 `3.0e-7`。
 - 验证：176 个 workspace 测试、格式检查、严格 Clippy、F01–F25 fixture 校验和八个真实引擎用例全部通过。
+
+### 2026-12-25 P3 编辑、原生接口与 TRR/DCD
+
+新增内容、外部对照和限制见 [`v0.1/editing.md`](v0.1/editing.md)、[`v0.1/native.md`](v0.1/native.md)，设计见 ADR [010](../decisions/010-merge-and-geometry.md)、[011](../decisions/011-native-interface.md)。
+
+```text
+cargo test --offline --workspace                            passed：241 tests，0 failed
+cargo clippy --offline --workspace --all-targets -- -D warnings  passed
+cargo xtask verify-fixtures                                 F01–F29 passed
+cargo xtask validate-native                                 C、C++ 程序带 sanitizer 通过，39 个导出函数与头文件一致
+cargo xtask validate-engines --require-all                  37 cases passed
+```
+
+### 2026-12-26 PME 参数与跨引擎验收
+
+- `SimulationSettings.pme` 新增 `PmeSettings`：Ewald 系数 β、`nx/ny/nz`、GROMACS `fourierspacing` 和插值阶数；β 与 GROMACS `ewald-rtol`、OpenMM `ewaldTolerance` 按文档公式互换。
+- GROMACS MDP 读写 `ewald-rtol`、`fourierspacing`、`fourier-nx/ny/nz`、`pme-order`；OpenMM XML 读写 `alpha`/`ewaldTolerance` 和显式网格，固定记录 5 阶插值。
+- 规划器对 OpenMM 无法保留的插值阶数、部分网格和 `fourierspacing` 报 `RunSettings` 损失；AMBER 目标继续明确报告运行设置损失。
+- `validate-engines` 新增 7 个 PME 用例：三个网格收敛、三个跨引擎对照和一个 β 负对照。
+- 修正 Cephes `p1evl` 实现错误，新增 `erf`/`erfc` 标准值回归；AMBER PME 固定 `skinnb=0`，GROMACS 对照源端和目标端使用相同的 GRO 舍入盒。
+- 验证：249 个 workspace 测试、格式检查、严格 Clippy、F01–F29 fixture 校验和原生 C/C++ sanitizer 检查通过。
+- 真实引擎：`validate-engines --require-all` 44/44 通过。AMBER ↔ OpenMM 能量差 `0.002921` kJ/mol、最大力差 `0.003399`；AMBER ↔ GROMACS 为 `0.049858` 和 `0.167325`；OpenMM ↔ GROMACS 为 `0.172477` 和 `0.043546`。β 负对照差异 `1.215621` 和 `0.840271`，按预期拒绝。
+- PME 冻结容差为能量 `0.25` kJ/mol、力 `0.20` kJ/(mol·nm)，依据是插值阶数 4–6、网格 48/64/96、α 2.9–3.1 的实现级扫描；不是逐例放宽。
+- 详细证据见 [`v0.1/pme.md`](v0.1/pme.md)。PME 步骤已验收，下一步进入约束。
+
+### 2026-12-26 约束支持与验收
+
+- GROMACS `apply_mdp` 支持 `h-bonds`/`all-bonds`：转为显式约束并移除对应谐和键项；`h-angles`/`all-angles` 和冲突距离明确拒绝。
+- GROMACS 写出器跳过受约束键，把连续 O/H/H 三角形约束还原为 `[settles]`，并在坐标不满足约束时报告最大偏差。
+- OpenMM 写出器允许受约束拓扑键没有谐和项；同时保留约束和谐和项时拒绝。
+- AMBER 把约束近似为键和平衡长度；缺少力常数时写零占位值，摘要明确提示需要 mdin `ntc`/`ntf`，规划器继续报告 `Constraints` 损失。
+- 新增 F30（cutoff + h-bonds）和 F31（PME + h-bonds）样例。
+- 验证：256 个 workspace 测试、格式检查、严格 Clippy、F01–F31 fixture 校验和原生 C/C++ sanitizer 检查通过。
+- 真实引擎：`validate-engines --require-all` 47/47 通过。`gromacs_h_bonds` 能量/力差 `0.015923`/`0.007419`；`gromacs_to_openmm_constrained` 为 `0.124527`/`0.156955`；错误保留键能项的负对照为 `1196.243624`/`7687.383758`，按预期拒绝。
+- 详细证据见 [`v0.1/constraints.md`](v0.1/constraints.md)。约束步骤已验收，下一步进入 improper 重排。
+
+### 2026-12-26 GROMACS LEaP improper 重排与验收
+
+- `gromacs/bonded.rs` 按 `grompp` 实现匹配类型方向、整体反序、improper 首次出现集合和非中心原子排序；`parse.rs` 在默认类型查找阶段应用，显式参数也使用默认类型信息决定重排。
+- `preprocess.rs` 为每条数据行记录 `_FF_AMBER_LEAP_ATOM_REORDERING` 状态，支持局部 `#define`/`#undef`；`gromacs/mod.rs` 的旧拒绝已移除。
+- 新增 F32/F33：1231 原子 ff14SB 1UBQ，含 1237 个键、2257 个角、4040 个非零 proper 和 216 个 improper。所有成键分项与 GROMACS TPR 逐项一致。
+- 验证：261 个 workspace 测试、格式检查、严格 Clippy、F01–F33 fixture 校验和原生 C/C++ sanitizer 检查通过；`validate-engines --require-all` 47/47 通过。
+- 真实引擎：GROMACS `Per.-Imp.-Dih.` 为 `30.936199 kJ/mol`，AMBER sander proper 置零后的 `DIHED` 为 `30.936341338458 kJ/mol`，差 `0.000142338458 kJ/mol`；SDK GROMACS improper-only 为 `30.936341338458 kJ/mol`。
+- 详细证据见 [`v0.1/improper-reordering.md`](v0.1/improper-reordering.md)。improper 步骤已验收，下一步进入虚拟位点。
+
+### 2026-12-27 CMAP 与验收
+
+- `mol-model` 新增共用网格 `cmap_grids` 和 `PotentialTerm::Cmap`，双三次样条求值并给出解析力；三个读写器、切片、合并和规划器同步支持。
+- OpenMM XML 的格点写法按真实 OpenMM 8.5.2 的序列化结果实现；规划器只对 OpenMM 目标拦截奇数网格。
+- 新增 F40/F41（ff19SB 丙氨酸二肽）。验证：281 个 workspace 测试、格式检查、严格 Clippy、F01–F41 fixture 校验和原生 C/C++ sanitizer 检查通过；`validate-engines --require-all` 94/94 通过。
+- 单独的 CMAP 项：SDK 与 OpenMM 相差 1e-14 kJ/mol 量级，与 sander 相差不超过 6e-7 kJ/mol，与 GROMACS 相差不超过 9e-6 kJ/mol。转置和半圈平移两个负对照均检出。
+- 详细证据见 [`v0.1/independent-validation.md`](v0.1/independent-validation.md) 第 10 节。CMAP 步骤已验收，下一步进入真实体系总验收。
+
+### 2026-12-27 真实体系总验收
+
+- 1UBQ + ff19SB + OPC + 0.15 M NaCl（25893 原子，PME）：六个方向、三个含氢键约束用例、slice→merge 和两个负对照全部通过。
+- 验证：294 个 workspace 测试、格式检查、严格 Clippy、F01–F43 fixture 校验和原生 C/C++ sanitizer 检查通过；`validate-engines --require-all` 两遍都是 107/107。
+- 首次运行失败的 9 个用例，原因在验收代码的引擎设置：GROMACS 单线程单精度累加、sander 的 `opt_infl`、漏掉的库仑换算、约束用例的坐标移动。
+- GROMACS 的能量噪声加测了单精度舍入误差，实测约 2.2 kJ/mol（总能约 −2.7×10⁵）。
+- 详细证据见 [`v0.1/independent-validation.md`](v0.1/independent-validation.md) 第 11 节。P2 完成。
+
+### 2026-12-27 mmCIF 坐标结构验收
+
+- 新增 CIF 语法层和 `_atom_site`/`_cell`/`_struct_conn` 读写子集，保留作者与规范编号，支持多模型、备选构象、非聚合物 `label_seq_id = .`、二硫键和对称键警告。
+- 1UBQ、1HSG、4W53、1CBN、2PTC、1D3Z 与对应 PDB 的原子名、元素、残基、链、插入码和坐标全部一致；1CBN/2PTC 分别检出 3/9 个二硫键。8PHS 的 100011 原子由 Biopython/OpenMM 独立读回。
+- 七个条目的 SDK 写出文件均由 Biopython 1.88 和 OpenMM 8.5.2 读回，元数据逐项相同、坐标差为 0。2PTC 作者/规范残基列对调负对照按预期失败。
+- 新增 F44/F45（1UBQ、2PTC）。验证：307 个 workspace 测试、格式检查、严格 Clippy、F01–F45 fixture 校验、C/C++ sanitizer 和两个真实文件 ignored 测试通过；`validate-engines --require-all` 107/107（`target/engine-validation-mmcif.{json,md}`）。
+- 详细证据见 [`v0.1/mmcif.md`](v0.1/mmcif.md)，设计见 [ADR 012](../decisions/012-mmcif-coordinate-subset.md)。mmCIF 步骤已验收，下一步进入 CHARMM。
 
 ## 4. 本轮已完成
 
@@ -314,24 +396,24 @@ PDB 首版默认拒绝同一原子出现多个备选构象，避免未经选择�
 
 | 编号 | 格式 | 缺口 |
 |---|---|---|
-| B3 | GROMACS top | `[position_restraints]`、`[cmap]`、虚拟位点、非 1/4/9 型二面角、5 型角仍拒绝；定义了 `_FF_AMBER_LEAP_ATOM_REORDERING` 的力场若含 improper 也拒绝，因为 `grompp` 会重排原子顺序并改变能量 |
-| B5 | 势能项 | 没有 CMAP、Urey–Bradley、Ryckaert–Bellemans；虚拟位点没有几何构造和力回传 |
-| B6 | AMBER 写出 | 周期体系要求每个分子的原子连续；所有分子都按溶质写，不标记溶剂 |
+| B3 | GROMACS top | 查表的键和角、自由能 B 态等仍拒绝；1、2 型位置约束和 3、5、8 型二面角已支持（ADR 018）；虚拟位点（`virtual_sites2` 1/2 型、`virtual_sites3` 1–4 型）已验收；ff14SB improper 重排和 CMAP 已支持 |
+| B5 | 势能项 | Ryckaert–Bellemans 和位置约束已支持；CMAP 和虚拟位点（2/3 父线性及面外几何、坐标重建与力回传）已通过三引擎验收 |
 
 ### C. 功能还没做
 
 - **P2**：六个转换方向的四构型真实引擎对照和三类参数负对照已全部通过。
-- **P2 对照范围**：PME、切换函数、约束、虚拟位点力回传仍未验证。
-- **P3**：CLI 原子选择（Selection、Slice 目前只有库接口，`mol slice` 只能抽帧）、E03 Merge、E04 Geometry、E05 C/C++、E05a 外部调用示例、E06 DLPack。workspace 设了 `unsafe_code = "forbid"`，C ABI crate 需要单独放开。
-- **P4**：ForceField 参数库、TRR/DCD/NetCDF、mmCIF/MOL2/SDF、CHARMM/LAMMPS。
-- **H5MD**：速度、力和粒子名还不支持。
+- **P2 对照范围**：PME、约束、improper 重排、虚拟位点（OPC、TIP4P-Ew、TIP5P）和 CMAP（ff19SB 二肽）步骤，以及 1UBQ + ff19SB + OPC + NaCl 真实体系，均已通过真实引擎验收（107/107）；LJ 的 potential-switch 和 force-switch 已与 GROMACS、OpenMM 对照；库仑切换不支持。
+- **P3**：几何命令行（`mol transform`、`mol rmsd`，ADR 010）和系统转换的 C 接口（ADR 011）已完成（2026-12-30）；原生接口没有在 macOS、Windows 上运行过。
+- **P4**：LAMMPS。
+- **不做**：小分子电荷自动计算。用户：「小分子电荷自动计算 这不是你的」（2026-12-30）。电荷从 SDF、MOL2、`--charges` 或 `LibraryCharges` 来。
+- **H5MD**：速度、力、粒子名和键已支持（2026-12-30，ADR 019）；多个粒子组不支持。
 
 ### D. 测试与发布
 
-- 目录还不是 Git 仓库，CI 从未执行；musl、macOS、Windows 都没有验证。本机有 `musl-gcc`，缺 Rust 的 `x86_64-unknown-linux-musl` 目标。
-- 没有解析器模糊测试、属性测试和 `benches/`。
+- musl、macOS、Windows 的 CI 结果待确认。本机有 `musl-gcc`，缺 Rust 的 `x86_64-unknown-linux-musl` 目标。
+- 解析器模糊测试、属性测试和 `benches/` 已加入（2026-12-30），见 [`v0.1/fuzzing.md`](v0.1/fuzzing.md)。坏的 HDF5 文件仍能让 `hdf5-no-c` 申请几 GB 内存。
 - F10、F11 原来真实引擎读不了，已改正，现在 OpenMM 和 sander 都能加载。
-- RCSB PDB 文件还没有放进仓库做回归测试；真实的 GROMACS、OpenMM、AMBER 文件已加入（F17–F25）。
+- RCSB PDB 文件还没有放进仓库做回归测试；RCSB mmCIF 已加入 F44/F45，真实的 GROMACS、OpenMM、AMBER 文件已加入（F17–F25）。
 - 设计稿第 10 节的 F06（损坏输入）、F07（长轨迹）编号已被 GROMACS 样例占用，两边需要统一。
 - AMBER 与 SDK 的库仑常数相差约 3.5e-5。验证工具比较前改用 AMBER 的常数，容差没有改动；转换到 AMBER 时总能会带有这个差别，写转换报告时应注明。
 - 读取和切片耗时已接近线性：4.8 万原子 0.17 s，48 万原子 1.7 s；5.6 万原子的 AMBER 体系读 0.19 s、写 0.25 s。
@@ -339,12 +421,6 @@ PDB 首版默认拒绝同一原子出现多个备选构象，避免未经选择�
 
 ## 6. 下一步顺序
 
-1. 评估 PME、切换、约束和虚拟位点。计划见 [`../plans/p2-writers-and-conversion.md`](../plans/p2-writers-and-conversion.md)；步骤 0–3 已代码收尾，步骤 4 的六方向四构型和负对照已完成。
-2. CLI 原子选择、E03 Merge、E04 Geometry。
-3. B5：CMAP 和虚拟位点（ff19SB、CHARMM36、TIP4P 需要）。
-4. E05 C/C++、E06 DLPack。
-5. P4。
-
-建 Git 仓库和跑 CI 不依赖以上各项，可以随时做。
+[`../plans/next-construction.md`](../plans/next-construction.md) 的第 1–11 步均已完成验收，计划内的步骤做完了。剩下的见第 5 节。
 
 任务状态按项目约定使用：已实现待验证、已验收、受阻。本文件是进度快照；格式能力以 [`../formats/capabilities.md`](../formats/capabilities.md) 为准。

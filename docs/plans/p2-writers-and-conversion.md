@@ -2,6 +2,8 @@
 
 日期：2026-12-24　状态：进行中；步骤 0–3 已完成（2026-12-25），步骤 4 尚未完成
 
+> 步骤 4 的剩余工作已移到 [`next-construction.md`](next-construction.md)，本文只作记录。
+
 ## 目标
 
 `mol convert` 能在 GROMACS、OpenMM、AMBER 之间互转完整体系。目标引擎读入结果后，单点能量和力与源引擎一致；存不下的内容必须先得到许可，并写进报告。
@@ -113,7 +115,7 @@ GRO 只有 3 位小数，坐标会舍入，要在报告里注明。对照时源�
 
 ## 步骤 4：六个方向的对照
 
-状态：进行中。六个方向的四构型真实引擎对照和三类参数负对照已进入 `validate-engines --require-all` 并全部通过；PME 对照尚未完成。
+状态：进行中。六个方向的四构型真实引擎对照和三类参数负对照已进入 `validate-engines --require-all` 并全部通过；LJ 切换函数的对照已于 2026-12-25 加入并通过（GROMACS 两种、OpenMM 一种）。PME 和约束步骤已于 2026-12-26 全部通过，见 [`../reports/v0.1/pme.md`](../reports/v0.1/pme.md) 和 [`../reports/v0.1/constraints.md`](../reports/v0.1/constraints.md)。
 
 在 `validate-engines` 增加转换用例。源引擎算源文件，目标引擎算转换后的文件，两边直接比较，SDK 的参考能量只用来定位差异。
 
@@ -134,7 +136,7 @@ PME：SDK 不能计算，只做两个引擎之间的比较，容差按 PME 设�
 
 ## 不在这次范围
 
-CMAP、虚拟位点（TIP4P）、位置约束、自由能 B 态、SETTLE 还原、LEaP improper 重排。遇到就报错，不丢弃。
+CMAP、虚拟位点（TIP4P）、位置约束、自由能 B 态、LEaP improper 重排。遇到就报错，不丢弃。
 
 ## 做事方式
 

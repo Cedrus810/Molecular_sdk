@@ -74,9 +74,9 @@ error, while semantic blockers are data in the plan.
 - A periodic system without a cell, invalid setting combinations, missing
   cutoffs for cutoff-based methods, and inconsistent switch distances are
   blockers.
-- Nonbonded combination-rule mismatches require `NonbondedCombinationRule`
-  approval. The reported alternative is to materialize every ordinary pair as
-  an explicit exception, with O(N²) storage and changed pair classification.
+- Other combination rules than Lorentz-Berthelot produce a warning. They used to
+  need approval as `NonbondedCombinationRule`; the writers store every type pair,
+  so nothing is lost (2026-12-28, ADR 018).
 - AMBER topology classification must agree on chemical bonds, 1–2/1–3
   exclusions, active dihedral 1–4 exceptions, and ordered/contiguous residues.
   Mismatches require `TopologyClassification` approval and a reconciliation

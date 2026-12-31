@@ -3,6 +3,9 @@
 Date: 2026-12-24  
 Status: accepted; implemented and locally validated
 
+> Extended by [ADR 010](010-merge-and-geometry.md): vocabulary v2 adds fields,
+> classes, ranges, and value lists. Everything below still holds for v1 syntax.
+
 ## Context
 
 E01 needs a deterministic atom-selection language over `Structure`. The first

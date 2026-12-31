@@ -71,5 +71,7 @@ materialization fails closed when the configured pair cap is exceeded.
 - A SETTLE water becomes three constraints; only the O-H pairs count as bonds.
 - Repeated `[molecules]` names and virtual-site atom types are accepted, but using
   a virtual-site type in a molecule is rejected.
-- Topologies that define `_FF_AMBER_LEAP_ATOM_REORDERING` and contain impropers
-  are rejected, because `grompp` then permutes improper atoms.
+- Topologies that define `_FF_AMBER_LEAP_ATOM_REORDERING` apply the same
+  matched-type reversal and first-occurrence improper reordering as `grompp`.
+  The preprocessor records the macro state per data line so local `#undef` is
+  honored. See [`../reports/v0.1/improper-reordering.md`](../reports/v0.1/improper-reordering.md).

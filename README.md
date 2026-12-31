@@ -6,7 +6,7 @@ implementation serves the library API and the standalone `mol` CLI. The SDK and
 its build tooling do not require Python or native scientific-computing
 libraries.
 
-> **Development status — 2026-12-25:** P1 is locally complete, including
+> **Development status — 2026-12-27:** P1 and P2 are locally complete, including
 > streaming XYZ/PDB/GRO/XTC/H5MD I/O, PBC geometry, CLI workflows, resource
 > checks, and release packaging. P2 model and adapter subsets plus the strict
 > conversion planner and independent-engine validation harness are implemented.
@@ -14,7 +14,13 @@ libraries.
 > formats are also implemented; real-engine acceptance covers all six
 > cross-format directions at four configurations each, plus parameter negative
 > controls.
-> P3 Selection DSL v1 and System Slice are implemented and locally validated.
+> P3 selection, slicing, merging, geometry, the C/C++ interface, and DLPack export
+> are implemented and locally validated, as are TRR and DCD trajectories.
+> The P4 mmCIF coordinate-structure subset is implemented and validated against
+> real RCSB entries, PDB, Biopython, and OpenMM.
+> CHARMM PSF and CHAMBER systems are read, and converted with real-engine checks.
+> Force fields can be assigned from OpenMM force-field XML, checked against OpenMM
+> and tleap.
 > This is not a v0.1 or v0.2 release acceptance.
 
 ## What is implemented
@@ -23,10 +29,12 @@ libraries.
   structured diagnostics, fractional coordinates, periodic wrapping, and bounded
   exact minimum-image search for orthogonal and triclinic cells.
 - **Trajectory and structure I/O:** streaming readers/writers for XYZ, PDB, GRO,
-  XTC, and a pure-Rust H5MD subset.
+  XTC, TRR, DCD, and a pure-Rust H5MD subset; streaming AMBER NetCDF reader;
+  non-streaming mmCIF coordinate I/O.
 - **Simulation model:** topology validation, explicit Hamiltonian IR, and
   analytic reference energy/force evaluation for harmonic bonds/angles,
-  periodic dihedrals, LJ126, and Coulomb terms.
+  periodic and Ryckaert-Bellemans dihedrals, position restraints, LJ126, and
+  Coulomb terms.
 - **Engine adapters:** declared GROMACS reader subset, OpenMM System XML
   reader/writer subset, and AMBER prmtop/inpcrd reader/writer subset.
 - **Conversion planning:** strict GROMACS/OpenMM/AMBER plans with mappings, unit
@@ -35,11 +43,21 @@ libraries.
   cross-format directions, with separate coordinate output and full plan/loss
   reports. AMBER output derives required atom/residue metadata and rejects
   unrepresentable exceptions.
+- **Molecule libraries:** SDF and MOL2 records with bond orders and chemistry.
+- **Force-field assignment:** `mol parameterize` matches residue templates and
+  patches from OpenMM force-field XML, or SMARTS rules from OpenFF `.offxml` files
+  for small molecules, and reports the origin of every parameter.
 - **Validation tooling:** fixed single-point engine cases, native-tool detection,
   frozen tolerances, and honest skipped reports when engines are unavailable.
-- **Selection:** typed `name`, `element`, and `resid` predicates with boolean
-  precedence, parentheses, wildcards, missing-field policies, and positioned
+- **Selection:** typed predicates on names, residues, chains, and indexes, plus
+  classes such as `protein` and `water`, with boolean precedence, parentheses, wildcards, missing-field policies, and positioned
   diagnostics.
+- **System merging:** concatenation with explicit cross-interaction rules,
+  collision-free renumbering, and provenance reports.
+- **Geometry:** whole-molecule reconstruction, trajectory unwrapping, centers, and
+  superposition.
+- **Native interfaces:** C ABI, header-only C++17 wrapper, and zero-copy DLPack; see
+  [`docs/bindings.md`](docs/bindings.md).
 - **System slicing:** ordered atom remapping across structure, topology,
   Hamiltonian, and frame data, with strict or explicitly lossy boundary handling,
   virtual-site parent protection, and machine-readable mapping/loss reports.
@@ -65,9 +83,12 @@ Additional checks:
 ```bash
 cargo xtask
 cargo xtask validate-engines --output target/engine-validation.json
+cargo xtask validate-native
 cargo xtask resource --output target/t10-resource.md
 cargo xtask package --output target/package
 tests/interop/check_no_python.sh
+cargo run --profile fuzz -p xtask -- fuzz --seconds 60
+cargo bench -p mol-benches
 ```
 
 `validate-engines` reports skipped cases when native GROMACS, OpenMM, or AMBER
@@ -76,7 +97,7 @@ tools are unavailable. A skipped case is not a numerical-equivalence pass.
 ## CLI quick start
 
 XYZ has no universal unit convention, so XYZ input and output require an
-explicit unit. PDB, GRO, XTC, and H5MD use their format-defined units and do not
+explicit unit. PDB, mmCIF, GRO, XTC, and H5MD use their format-defined units and do not
 take `--xyz-unit`. XTC output is lossy and accepts `--xtc-precision` in
 quantization steps per nm.
 
@@ -89,6 +110,7 @@ cargo run -p mol-cli -- convert /tmp/sample.xyz \
   --xyz-unit angstrom -o /tmp/roundtrip.xyz --json
 
 cargo run -p mol-cli -- inspect tests/fixtures/model.pdb --json
+cargo run -p mol-cli -- inspect tests/fixtures/mmcif/1ubq.cif --json
 cargo run -p mol-cli -- convert tests/fixtures/model.pdb \
   -o /tmp/model.gro --report /tmp/model-convert.json --json
 
@@ -104,6 +126,25 @@ cargo run -p mol-cli -- convert tests/fixtures/amber/ala-dipeptide.prmtop \
   -o /tmp/alanine.xml --output-coordinates /tmp/alanine.gro \
   --allow-loss structural-metadata,bond-orders,dihedral-kind \
   --report /tmp/alanine-convert.json --json
+```
+
+Select atoms, slice engine systems, and merge them:
+
+```bash
+mol slice run.xtc --structure system.gro --select "protein and not name H*" -o protein.xtc
+mol convert run.trr -o run.dcd --drop velocities,forces
+mol slice sys.prmtop --coordinates sys.inpcrd --select "not water" \
+  -o solute.prmtop --output-coordinates solute.inpcrd
+mol merge solute.prmtop water.prmtop --coordinates solute.inpcrd \
+  --coordinates water.inpcrd -o all.prmtop --output-coordinates all.inpcrd
+```
+
+Repair, center, and fit trajectories, and measure deviations:
+
+```bash
+mol transform run.xtc --structure system.prmtop --whole --center protein --wrap -o clean.xtc
+mol transform run.xtc --structure system.prmtop --whole --fit "backbone" -o fitted.xtc
+mol rmsd run.xtc --structure system.prmtop --whole --fit backbone --select "resname LIG"
 ```
 
 Exit codes are `0` success, `2` invalid arguments, `3` invalid input or failed
@@ -163,6 +204,8 @@ these modules and reports:
 | GROMACS subset | `mol-io::gromacs` | [`gromacs.md`](docs/reports/v0.1/gromacs.md) |
 | OpenMM subset | `mol-io::openmm` | [`openmm.md`](docs/reports/v0.1/openmm.md) |
 | AMBER subset | `mol-io::amber` | [`amber.md`](docs/reports/v0.1/amber.md) |
+| H5MD | `mol-io::h5md` | [`h5md.md`](docs/reports/v0.1/h5md.md) |
+| mmCIF coordinate subset | `mol-io::mmcif` | [`mmcif.md`](docs/reports/v0.1/mmcif.md) |
 | Strict conversion planning | `mol-convert` | [`conversion-planner.md`](docs/reports/v0.1/conversion-planner.md) |
 | Independent engine validation | `xtask` | [`independent-validation.md`](docs/reports/v0.1/independent-validation.md) |
 | Selection DSL | `mol-ops::Selection` | [`selection.md`](docs/reports/v0.1/selection.md) |
@@ -170,23 +213,28 @@ these modules and reports:
 
 ## Current limitations
 
-- H5MD supports one particle group and position/step/time/box only; particle
-  names, velocities, forces, and arbitrary metadata are outside the subset.
+- H5MD files must have exactly one particle group. GROMACS reads the output only
+  when it is written with `--h5md-precision single`.
 - XTC is lossy and cannot preserve atom identities, velocities, or forces.
-- PDB alternate locations need an explicit choice; GRO
+- PDB/mmCIF alternate locations need an explicit choice; GRO
   cannot preserve chains, insertion codes, or bonds.
+- mmCIF is a non-streaming coordinate subset: it does not expand symmetry or read
+  chemical component dictionaries, and it does not retain occupancy/B factors.
 - Hamiltonian reference evaluation is quadratic in the number of atoms and does
-  not apply switching or PME.
-- All writers cover only their declared subsets. AMBER output cannot preserve
-  constraints, virtual sites, arbitrary 1–4 LJ sigma overrides, or run settings.
-- Real-engine comparisons pass for thirty-four cases, covering all six
-  conversion directions at four configurations each, plus negative controls for
-  1–4 scaling, dihedral phase, and bond force factors. PME, switching, and
-  constraints remain untested.
-- CMAP, virtual sites, and GROMACS position restraints are rejected. See the
+  not apply Coulomb switching or PME.
+- All writers cover only their declared subsets. AMBER output approximates
+  constraints as bonds and requires external `ntc`/`ntf`; it cannot preserve
+  non-symmetric virtual sites, arbitrary 1–4 LJ sigma overrides, or run settings.
+- Real-engine comparisons pass for 107 cases, covering all six conversion
+  directions at four configurations each, Lennard-Jones switching, PME, GROMACS
+  `h-bonds`, SETTLE-aware conversion, virtual sites, CMAP, a solvated
+  ff19SB + OPC protein, and negative controls.
+- Some virtual-site geometries are rejected. See the
   [gap list](docs/reports/current-progress.md#5-缺口清单2026-12-24-用真实文件和真实引擎核对).
-- Selection and System Slice are in-memory APIs only; CLI selection parameters
-  and file-export workflows are not implemented.
+- Geometry operations have no CLI command, and system conversion has no C function;
+  the C interface reads engine systems but does not write them.
+- AMBER NetCDF is read only.
+- DCD requires evenly spaced steps and a time proportional to the step.
 - The musl static build and macOS/Windows matrix are configured in CI but have
   not been executed locally.
 
@@ -200,19 +248,19 @@ crates/mol-core        IDs, units, structure, frame, cell, diagnostics
 crates/mol-io          streaming interfaces and format adapters
 crates/mol-model       topology, Hamiltonian IR, reference evaluation
 crates/mol-convert     strict semantic conversion planner
-crates/mol-ops         selection and editing operations
+crates/mol-ops         selection, slicing, merging, and geometry
 crates/molecular-sdk   public re-export entry point
+crates/mol-capi        C ABI and DLPack export
 crates/mol-cli         standalone command-line workflows
 xtask                  fixture, engine-validation, resource, and package tasks
+bindings/              C header and C++ wrapper
 docs/                  architecture, decisions, capabilities, and reports
 tests/                 fixtures, interoperability helpers, and CLI tests
 ```
 
 ## Next steps
 
-1. Complete real-engine comparisons for the remaining four conversion directions.
-2. Add CLI selection, E03 Merge, and E04 Geometry.
-3. Add the C ABI, C++ wrapper, and DLPack views.
+1. Add parameter libraries and further engines.
 
 ## Acknowledgements
 

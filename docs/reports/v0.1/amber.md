@@ -40,7 +40,7 @@
 
 F11/F12 为 `tests/fixtures/amber/chain.prmtop` 和 `chain.inpcrd`，包含 4 个原子、3 个键、2 个角、1 个 proper 二面角、5 个排除和 1 个 1–4 例外。
 
-`crates/mol-io/tests/amber.rs` 的 12 个集成测试覆盖：
+`crates/mol-io/tests/amber.rs` 的 14 个集成测试覆盖：
 
 1. packed 索引、原子/残基/链、拓扑计数和势能单位。
 2. inpcrd 坐标、速度、时间与盒。
@@ -53,13 +53,13 @@ F11/F12 为 `tests/fixtures/amber/chain.prmtop` 和 `chain.inpcrd`，包含 4 �
 9. 同组多个二面角势及 improper 标志往返。
 10. inpcrd 三斜盒、可选字段及力/步数/标题损失拒绝。
 11. 三斜系统使用 inpcrd 保存盒并往返。
-12. 约束、非单键键级和不一致 Coulomb 项拒绝。
+12. 约束近似为键、非单键键级和不一致 Coulomb 项拒绝。
 
 ## 4. 本地验证
 
 ```text
 cargo fmt --all -- --check                         passed
-cargo test -p mol-io --test amber                 passed：12 tests，0 failed
+cargo test -p mol-io --test amber                 passed：14 tests，0 failed
 cargo test --workspace                             passed：110 tests，0 failed
 cargo clippy --workspace --all-targets -- -D warnings  passed
 cargo build --workspace                            passed（独立目标目录，见下方）
@@ -74,7 +74,7 @@ cargo xtask package --output target/package-m05-writer-final  passed
 ## 5. 当前限制
 
 - 这是非流式读取器和写出器；不提供 CLI AMBER 转换路径。
-- 不支持 CMAP、AMOEBA、10–12、扰动、额外位点、约束求解或力回传。
+- 不支持 CMAP、AMOEBA、10–12、扰动、额外位点、约束求解或力回传；约束写出近似为键，需外部 `ntc`/`ntf`。
 - prmtop 不定义截断和长程静电算法；参考评估器只计算显式项。
 - 1–4 缩放不一致时保留 conventional defaults 并发出警告，显式例外项才是权威值。
 - M07 已用一个真实丙氨酸二肽完成 sander 加载、单点能量/力对照和写出文件回读；ParmEd 参数回读、周期体系及多分子写出仍未验证。

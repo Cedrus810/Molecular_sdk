@@ -75,5 +75,6 @@ cargo xtask package --output target/package-m04-final  passed
 - 只支持声明 Force 子集；CustomForce、CMAP、RB torsion、AMOEBA 等均拒绝。
 - 不执行约束求解、虚拟位点构造或力回传。
 - 普通非键对按原子电荷、类型和类型对表保存（见 ADR 009）；例外对与类型对的总数默认上限 1,000,000。
-- PME 和切换设置只保存到 IR；参考评估器不执行 PME、力切换或势能切换。
+- PME 的 `alpha`/`ewaldTolerance` 和显式网格可读写到 IR；参考评估器不执行 PME、力切换或势能切换。OpenMM 固定五阶插值，部分网格和 GROMACS `fourierspacing` 明确拒绝。
+- 受约束拓扑键可以没有谐和键项；若两者同时存在则拒绝，避免约束键被重复计算。
 - M07 已完成源文件单点对照、丙氨酸二肽和 F19 带水体系的写出器真实 OpenMM 读回对照，以及六个转换方向的四构型和参数负对照。
