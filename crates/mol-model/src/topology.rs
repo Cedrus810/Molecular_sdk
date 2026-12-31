@@ -104,6 +104,458 @@ pub struct VirtualSite {
     pub id: VirtualSiteId,
     pub atom: AtomId,
     pub parents: Vec<AtomId>,
+    pub geometry: VirtualSiteGeometry,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VirtualSiteGeometry {
+    Linear {
+        weights: Vec<f64>,
+    },
+    OutOfPlane {
+        weights: [f64; 3],
+        cross_coefficient: f64,
+    },
+    /// A fixed place in axes that move with the parents, as in the OpenMM
+    /// `LocalCoordinatesSite`. The weights give an origin and two directions; the
+    /// axes are x along the first, z along their cross product, and y = z × x.
+    LocalFrame {
+        origin: Vec<f64>,
+        x: Vec<f64>,
+        y: Vec<f64>,
+        position_nm: [f64; 3],
+    },
+}
+
+/// A site at a fixed distance from its first parent, as GROMACS defines them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FixedDistanceSite {
+    /// Along the line to the second parent (`2fd`).
+    Line { distance_nm: f64 },
+    /// Towards the point `fraction` of the way from the second to the third parent
+    /// (`3fd`).
+    Plane { fraction: f64, distance_nm: f64 },
+    /// In the plane of the parents, at an angle from the second towards the third
+    /// (`3fad`).
+    Angle { angle_rad: f64, distance_nm: f64 },
+}
+
+/// OpenMM allows the same error in the sums of weights.
+const WEIGHT_SUM_TOLERANCE: f64 = 1.0e-6;
+
+impl VirtualSiteGeometry {
+    pub fn from_fixed_distance(site: FixedDistanceSite) -> Self {
+        let (x, y, position_nm) = match site {
+            FixedDistanceSite::Line { distance_nm } => {
+                (vec![-1.0, 1.0], vec![-1.0, 1.0], [distance_nm, 0.0, 0.0])
+            }
+            FixedDistanceSite::Plane {
+                fraction,
+                distance_nm,
+            } => (
+                vec![-1.0, 1.0 - fraction, fraction],
+                vec![-1.0, 0.0, 1.0],
+                [distance_nm, 0.0, 0.0],
+            ),
+            FixedDistanceSite::Angle {
+                angle_rad,
+                distance_nm,
+            } => (
+                vec![-1.0, 1.0, 0.0],
+                vec![-1.0, 0.0, 1.0],
+                [
+                    distance_nm * angle_rad.cos(),
+                    distance_nm * angle_rad.sin(),
+                    0.0,
+                ],
+            ),
+        };
+        let mut origin = vec![0.0; x.len()];
+        origin[0] = 1.0;
+        Self::LocalFrame {
+            origin,
+            x,
+            y,
+            position_nm,
+        }
+    }
+
+    /// The same site in the form GROMACS uses, if it has one.
+    pub fn fixed_distance(&self) -> Option<FixedDistanceSite> {
+        const TOLERANCE: f64 = 1.0e-12;
+        let Self::LocalFrame {
+            origin,
+            x,
+            y,
+            position_nm: [along, across, above],
+        } = self
+        else {
+            return None;
+        };
+        let zero = |value: f64| value.abs() <= TOLERANCE;
+        if !zero(origin[0] - 1.0)
+            || !origin[1..].iter().all(|weight| zero(*weight))
+            || !zero(*above)
+        {
+            return None;
+        }
+        match (x.as_slice(), y.as_slice()) {
+            ([_, second], _) if zero(*across) && !zero(*second) => Some(FixedDistanceSite::Line {
+                distance_nm: along * second.signum(),
+            }),
+            ([_, second, third], _) if zero(*across) && !zero(second + third) => {
+                Some(FixedDistanceSite::Plane {
+                    fraction: third / (second + third),
+                    distance_nm: along * (second + third).signum(),
+                })
+            }
+            ([_, second, third], [_, _, side])
+                if zero(*third) && !zero(*second) && !zero(*side) =>
+            {
+                let (along, across) = (along * second.signum(), across * side.signum());
+                Some(FixedDistanceSite::Angle {
+                    angle_rad: across.atan2(along),
+                    distance_nm: along.hypot(across),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The equivalent weights when the parents keep the given distances: between
+    /// the first and second, first and third, and second and third.
+    fn rigid(&self, distances_nm: &[f64]) -> Option<Self> {
+        let first = [0.0; 3];
+        match *distances_nm {
+            [length] if length > 0.0 => {
+                let place = self.position(&[first, [length, 0.0, 0.0]]).ok()?;
+                let weight = place[0] / length;
+                Some(Self::Linear {
+                    weights: vec![1.0 - weight, weight],
+                })
+            }
+            [second, third, between] if second > 0.0 => {
+                let along = (second * second + third * third - between * between) / (2.0 * second);
+                let across = (third * third - along * along).sqrt();
+                if across.is_nan() || across <= 1.0e-6 * second {
+                    return None; // The parents lie on a line.
+                }
+                let place = self
+                    .position(&[first, [second, 0.0, 0.0], [along, across, 0.0]])
+                    .ok()?;
+                let third_weight = place[1] / across;
+                let second_weight = (place[0] - third_weight * along) / second;
+                let weights = [
+                    1.0 - second_weight - third_weight,
+                    second_weight,
+                    third_weight,
+                ];
+                Some(if place[2].abs() <= 1.0e-12 {
+                    Self::Linear {
+                        weights: weights.to_vec(),
+                    }
+                } else {
+                    Self::OutOfPlane {
+                        weights,
+                        cross_coefficient: place[2] / (second * across),
+                    }
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn parent_count(&self) -> usize {
+        match self {
+            Self::Linear { weights } => weights.len(),
+            Self::OutOfPlane { .. } => 3,
+            Self::LocalFrame { origin, .. } => origin.len(),
+        }
+    }
+
+    pub fn validate(&self) -> MolResult<()> {
+        match self {
+            Self::Linear { weights } => {
+                if weights.is_empty() {
+                    return Err(MolError::invalid(
+                        "a linear virtual site requires at least one weight",
+                    ));
+                }
+                if weights.iter().any(|weight| !weight.is_finite()) {
+                    return Err(MolError::invalid(
+                        "linear virtual-site weights must be finite",
+                    ));
+                }
+            }
+            Self::OutOfPlane {
+                weights,
+                cross_coefficient,
+            } => {
+                if weights.iter().any(|weight| !weight.is_finite())
+                    || !cross_coefficient.is_finite()
+                {
+                    return Err(MolError::invalid(
+                        "out-of-plane virtual-site parameters must be finite",
+                    ));
+                }
+            }
+            Self::LocalFrame {
+                origin,
+                x,
+                y,
+                position_nm,
+            } => {
+                if origin.len() < 2 || x.len() != origin.len() || y.len() != origin.len() {
+                    return Err(MolError::invalid(
+                        "a local-frame virtual site needs three weights for each of two or more parents",
+                    ));
+                }
+                let sums = |weights: &[f64], expected: f64| {
+                    (weights.iter().sum::<f64>() - expected).abs() <= WEIGHT_SUM_TOLERANCE
+                };
+                if !sums(origin, 1.0)
+                    || !sums(x, 0.0)
+                    || !sums(y, 0.0)
+                    || position_nm.iter().any(|value| !value.is_finite())
+                {
+                    return Err(MolError::invalid(
+                        "local-frame weights must add up to one for the origin and to zero for the directions",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn position(&self, parents: &[[f64; 3]]) -> MolResult<[f64; 3]> {
+        self.validate()?;
+        if parents.len() != self.parent_count() {
+            return Err(MolError::invalid(
+                "virtual-site parent position count does not match its geometry",
+            ));
+        }
+        match self {
+            Self::Linear { weights } => {
+                let mut position = [0.0; 3];
+                for (weight, parent) in weights.iter().zip(parents) {
+                    for axis in 0..3 {
+                        position[axis] += weight * parent[axis];
+                    }
+                }
+                Ok(position)
+            }
+            Self::OutOfPlane {
+                weights,
+                cross_coefficient,
+            } => {
+                let first = parents[0];
+                let second = parents[1];
+                let third = parents[2];
+                let v12 = sub(second, first);
+                let v13 = sub(third, first);
+                let cross = cross(v12, v13);
+                Ok(std::array::from_fn(|axis| {
+                    weights[0] * first[axis]
+                        + weights[1] * second[axis]
+                        + weights[2] * third[axis]
+                        + cross_coefficient * cross[axis]
+                }))
+            }
+            Self::LocalFrame {
+                origin,
+                x,
+                y,
+                position_nm: [along, across, above],
+            } => {
+                let axes = Axes::new(weighted(x, parents), weighted(y, parents))?;
+                axes.require_plane(*across, *above)?;
+                let [x_axis, y_axis, z_axis] = [axes.x, axes.y(), axes.z];
+                let origin = weighted(origin, parents);
+                Ok(std::array::from_fn(|axis| {
+                    origin[axis]
+                        + along * x_axis[axis]
+                        + across * y_axis[axis]
+                        + above * z_axis[axis]
+                }))
+            }
+        }
+    }
+
+    pub fn distribute_force(
+        &self,
+        parents: &[[f64; 3]],
+        force: [f64; 3],
+    ) -> MolResult<Vec<[f64; 3]>> {
+        self.validate()?;
+        if parents.len() != self.parent_count() {
+            return Err(MolError::invalid(
+                "virtual-site parent position count does not match its geometry",
+            ));
+        }
+        match self {
+            Self::Linear { weights } => Ok(weights
+                .iter()
+                .map(|weight| std::array::from_fn(|axis| weight * force[axis]))
+                .collect()),
+            Self::OutOfPlane {
+                weights,
+                cross_coefficient,
+            } => {
+                let first = parents[0];
+                let second = parents[1];
+                let third = parents[2];
+                let v12 = sub(second, first);
+                let v13 = sub(third, first);
+                let second_force = add(
+                    scale(weights[1], force),
+                    scale(*cross_coefficient, cross(v13, force)),
+                );
+                let third_force = add(
+                    scale(weights[2], force),
+                    scale(*cross_coefficient, cross(force, v12)),
+                );
+                let first_force = sub(force, add(second_force, third_force));
+                Ok(vec![first_force, second_force, third_force])
+            }
+            Self::LocalFrame {
+                origin,
+                x,
+                y,
+                position_nm: [along, across, above],
+            } => {
+                let axes = Axes::new(weighted(x, parents), weighted(y, parents))?;
+                axes.require_plane(*across, *above)?;
+                let (on_x, on_y) = axes.direction_forces([*along, *across, *above], force);
+                Ok((0..parents.len())
+                    .map(|parent| {
+                        add(
+                            scale(origin[parent], force),
+                            add(scale(x[parent], on_x), scale(y[parent], on_y)),
+                        )
+                    })
+                    .collect())
+            }
+        }
+    }
+}
+
+fn weighted(weights: &[f64], parents: &[[f64; 3]]) -> [f64; 3] {
+    weights
+        .iter()
+        .zip(parents)
+        .fold([0.0; 3], |sum, (weight, parent)| {
+            add(sum, scale(*weight, *parent))
+        })
+}
+
+fn dot(first: [f64; 3], second: [f64; 3]) -> f64 {
+    first[0] * second[0] + first[1] * second[1] + first[2] * second[2]
+}
+
+/// Orthonormal axes built from two directions.
+struct Axes {
+    raw_x: [f64; 3],
+    raw_y: [f64; 3],
+    x_length: f64,
+    /// Length of the cross product of the directions; zero when they are parallel.
+    normal_length: f64,
+    x: [f64; 3],
+    z: [f64; 3],
+}
+
+impl Axes {
+    fn new(raw_x: [f64; 3], raw_y: [f64; 3]) -> MolResult<Self> {
+        let x_length = dot(raw_x, raw_x).sqrt();
+        if x_length == 0.0 || !x_length.is_finite() {
+            return Err(MolError::invalid(
+                "the parents of a local-frame virtual site coincide",
+            ));
+        }
+        let normal = cross(raw_x, raw_y);
+        let mut normal_length = dot(normal, normal).sqrt();
+        // Rounding leaves a tiny normal when the directions are parallel.
+        if normal_length <= 1.0e-10 * x_length * dot(raw_y, raw_y).sqrt() {
+            normal_length = 0.0;
+        }
+        Ok(Self {
+            raw_x,
+            raw_y,
+            x_length,
+            normal_length,
+            x: scale(1.0 / x_length, raw_x),
+            z: if normal_length > 0.0 {
+                scale(1.0 / normal_length, normal)
+            } else {
+                [0.0; 3]
+            },
+        })
+    }
+
+    fn y(&self) -> [f64; 3] {
+        cross(self.z, self.x)
+    }
+
+    fn require_plane(&self, across: f64, above: f64) -> MolResult<()> {
+        if self.normal_length == 0.0 && (across != 0.0 || above != 0.0) {
+            return Err(MolError::invalid(
+                "the parents of a local-frame virtual site lie on a line",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Derivatives of `force · position` with respect to the two directions.
+    fn direction_forces(
+        &self,
+        [along, across, above]: [f64; 3],
+        force: [f64; 3],
+    ) -> ([f64; 3], [f64; 3]) {
+        // The part of a vector across x, divided by the length of x: how the unit
+        // vector changes with the direction.
+        let turn = |vector: [f64; 3]| {
+            scale(
+                1.0 / self.x_length,
+                sub(vector, scale(dot(vector, self.x), self.x)),
+            )
+        };
+        let from_x = turn(add(
+            scale(along, force),
+            scale(across, cross(force, self.z)),
+        ));
+        if self.normal_length == 0.0 {
+            return (from_x, [0.0; 3]);
+        }
+        let on_z = add(scale(above, force), scale(across, cross(self.x, force)));
+        let from_normal = scale(
+            1.0 / self.normal_length,
+            sub(on_z, scale(dot(on_z, self.z), self.z)),
+        );
+        (
+            add(from_x, cross(self.raw_y, from_normal)),
+            cross(from_normal, self.raw_x),
+        )
+    }
+}
+
+fn sub(first: [f64; 3], second: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|axis| first[axis] - second[axis])
+}
+
+fn add(first: [f64; 3], second: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|axis| first[axis] + second[axis])
+}
+
+fn scale(scale: f64, value: [f64; 3]) -> [f64; 3] {
+    value.map(|component| scale * component)
+}
+
+fn cross(first: [f64; 3], second: [f64; 3]) -> [f64; 3] {
+    [
+        first[1] * second[2] - first[2] * second[1],
+        first[2] * second[0] - first[0] * second[2],
+        first[0] * second[1] - first[1] * second[0],
+    ]
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -409,14 +861,26 @@ impl Topology {
         atom: AtomId,
         parents: Vec<AtomId>,
     ) -> MolResult<VirtualSiteId> {
+        let weight = 1.0 / parents.len() as f64;
+        let weights = vec![weight; parents.len()];
+        self.add_virtual_site_with_geometry(atom, parents, VirtualSiteGeometry::Linear { weights })
+    }
+
+    pub fn add_virtual_site_with_geometry(
+        &mut self,
+        atom: AtomId,
+        parents: Vec<AtomId>,
+        geometry: VirtualSiteGeometry,
+    ) -> MolResult<VirtualSiteId> {
         let duplicate = self.virtual_sites.iter().any(|site| site.atom == atom);
-        self.push_virtual_site(atom, parents, duplicate)
+        self.push_virtual_site(atom, parents, geometry, duplicate)
     }
 
     fn push_virtual_site(
         &mut self,
         atom: AtomId,
         parents: Vec<AtomId>,
+        geometry: VirtualSiteGeometry,
         duplicate: bool,
     ) -> MolResult<VirtualSiteId> {
         if parents.is_empty() {
@@ -431,14 +895,204 @@ impl Topology {
         if unique.len() != parents.len() {
             return Err(MolError::invalid("virtual-site parents must be unique"));
         }
+        geometry.validate()?;
+        if geometry.parent_count() != parents.len() {
+            return Err(MolError::invalid(
+                "virtual-site geometry and parent count disagree",
+            ));
+        }
         if duplicate {
             return Err(MolError::invalid("duplicate virtual-site atom"));
         }
         let id = VirtualSiteId::from_index(self.virtual_sites.len())
             .ok_or_else(|| MolError::invalid("too many virtual sites"))?;
-        self.virtual_sites.push(VirtualSite { id, atom, parents });
+        self.virtual_sites.push(VirtualSite {
+            id,
+            atom,
+            parents,
+            geometry,
+        });
         Ok(id)
     }
+
+    /// Replaces local-frame sites by plain weights where constraints hold all
+    /// parents at fixed distances from each other, as in rigid water. Returns how
+    /// many sites changed.
+    pub fn simplify_rigid_virtual_sites(&mut self) -> usize {
+        let lengths = self
+            .constraints
+            .iter()
+            .map(|constraint| {
+                let [first, second] = constraint.atoms;
+                (
+                    (first.min(second), first.max(second)),
+                    constraint.distance.as_nm(),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let mut changed = 0;
+        for site in &mut self.virtual_sites {
+            if !matches!(site.geometry, VirtualSiteGeometry::LocalFrame { .. }) {
+                continue;
+            }
+            let pairs: &[(usize, usize)] = match site.parents.len() {
+                2 => &[(0, 1)],
+                3 => &[(0, 1), (0, 2), (1, 2)],
+                _ => continue,
+            };
+            let distances = pairs
+                .iter()
+                .map(|(first, second)| {
+                    let (first, second) = (site.parents[*first], site.parents[*second]);
+                    lengths
+                        .get(&(first.min(second), first.max(second)))
+                        .copied()
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(geometry) = distances.and_then(|own| site.geometry.rigid(&own)) {
+                site.geometry = geometry;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// Reconstructs all virtual-site positions, including nested sites.
+    pub fn reconstruct_virtual_sites(&self, positions: &mut [f64]) -> MolResult<()> {
+        if !positions.len().is_multiple_of(3) {
+            return Err(MolError::invalid(
+                "virtual-site position array length must be a multiple of three",
+            ));
+        }
+        let site_indexes = self
+            .virtual_sites
+            .iter()
+            .enumerate()
+            .map(|(index, site)| (site.atom, index))
+            .collect::<HashMap<_, _>>();
+        let mut states = vec![0_u8; self.virtual_sites.len()];
+        for index in 0..self.virtual_sites.len() {
+            reconstruct_site(self, index, &site_indexes, &mut states, positions)?;
+        }
+        Ok(())
+    }
+
+    /// Moves forces from virtual sites to their parents and zeroes site forces.
+    pub fn propagate_virtual_site_forces(
+        &self,
+        positions: &[f64],
+        forces: &mut [f64],
+    ) -> MolResult<()> {
+        if positions.len() != forces.len() || !positions.len().is_multiple_of(3) {
+            return Err(MolError::invalid(
+                "virtual-site position and force arrays must have equal three-component lengths",
+            ));
+        }
+        let site_indexes = self
+            .virtual_sites
+            .iter()
+            .enumerate()
+            .map(|(index, site)| (site.atom, index))
+            .collect::<HashMap<_, _>>();
+        let mut states = vec![0_u8; self.virtual_sites.len()];
+        let mut order = Vec::with_capacity(self.virtual_sites.len());
+        for index in 0..self.virtual_sites.len() {
+            visit_site_order(self, index, &site_indexes, &mut states, &mut order)?;
+        }
+        for index in order.into_iter().rev() {
+            let site = &self.virtual_sites[index];
+            let parents = site
+                .parents
+                .iter()
+                .map(|parent| {
+                    let offset = parent.index() * 3;
+                    let values = positions.get(offset..offset + 3).ok_or_else(|| {
+                        MolError::invalid("virtual-site parent is outside the position array")
+                    })?;
+                    Ok([values[0], values[1], values[2]])
+                })
+                .collect::<MolResult<Vec<_>>>()?;
+            let offset = site.atom.index() * 3;
+            let force = [forces[offset], forces[offset + 1], forces[offset + 2]];
+            forces[offset..offset + 3].fill(0.0);
+            for (contribution, parent) in site
+                .geometry
+                .distribute_force(&parents, force)?
+                .into_iter()
+                .zip(&site.parents)
+            {
+                let parent_offset = parent.index() * 3;
+                for axis in 0..3 {
+                    forces[parent_offset + axis] += contribution[axis];
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn reconstruct_site(
+    topology: &Topology,
+    index: usize,
+    site_indexes: &HashMap<AtomId, usize>,
+    states: &mut [u8],
+    positions: &mut [f64],
+) -> MolResult<()> {
+    match states[index] {
+        1 => return Err(MolError::invalid("virtual-site parent dependency cycle")),
+        2 => return Ok(()),
+        _ => {}
+    }
+    states[index] = 1;
+    let site = &topology.virtual_sites[index];
+    for parent in &site.parents {
+        if let Some(parent_index) = site_indexes.get(parent) {
+            reconstruct_site(topology, *parent_index, site_indexes, states, positions)?;
+        }
+    }
+    let parents = site
+        .parents
+        .iter()
+        .map(|parent| {
+            let offset = parent.index() * 3;
+            let values = positions.get(offset..offset + 3).ok_or_else(|| {
+                MolError::invalid("virtual-site parent is outside the position array")
+            })?;
+            Ok([values[0], values[1], values[2]])
+        })
+        .collect::<MolResult<Vec<_>>>()?;
+    let position = site.geometry.position(&parents)?;
+    let offset = site.atom.index() * 3;
+    let target = positions
+        .get_mut(offset..offset + 3)
+        .ok_or_else(|| MolError::invalid("virtual-site atom is outside the position array"))?;
+    target.copy_from_slice(&position);
+    states[index] = 2;
+    Ok(())
+}
+
+fn visit_site_order(
+    topology: &Topology,
+    index: usize,
+    site_indexes: &HashMap<AtomId, usize>,
+    states: &mut [u8],
+    order: &mut Vec<usize>,
+) -> MolResult<()> {
+    match states[index] {
+        1 => return Err(MolError::invalid("virtual-site parent dependency cycle")),
+        2 => return Ok(()),
+        _ => {}
+    }
+    states[index] = 1;
+    let site = &topology.virtual_sites[index];
+    for parent in &site.parents {
+        if let Some(parent_index) = site_indexes.get(parent) {
+            visit_site_order(topology, *parent_index, site_indexes, states, order)?;
+        }
+    }
+    states[index] = 2;
+    order.push(index);
+    Ok(())
 }
 
 /// Builds a [`Topology`] with constant-time duplicate checks.
@@ -582,10 +1236,24 @@ impl TopologyBuilder {
         atom: AtomId,
         parents: Vec<AtomId>,
     ) -> MolResult<VirtualSiteId> {
+        let weight = 1.0 / parents.len() as f64;
+        let weights = vec![weight; parents.len()];
+        self.add_virtual_site_with_geometry(atom, parents, VirtualSiteGeometry::Linear { weights })
+    }
+
+    pub fn add_virtual_site_with_geometry(
+        &mut self,
+        atom: AtomId,
+        parents: Vec<AtomId>,
+        geometry: VirtualSiteGeometry,
+    ) -> MolResult<VirtualSiteId> {
         let key = atom;
-        let id =
-            self.topology
-                .push_virtual_site(atom, parents, self.virtual_sites.contains(&key))?;
+        let id = self.topology.push_virtual_site(
+            atom,
+            parents,
+            geometry,
+            self.virtual_sites.contains(&key),
+        )?;
         self.virtual_sites.insert(key);
         Ok(id)
     }
@@ -770,6 +1438,7 @@ impl Topology {
         }
 
         let mut sites = HashMap::new();
+        let mut site_atoms = HashSet::new();
         for (index, site) in self.virtual_sites.iter().enumerate() {
             if site.id.index() != index {
                 return Err(MolError::invalid(
@@ -780,6 +1449,12 @@ impl Topology {
             if site.parents.is_empty() || site.parents.contains(&site.atom) {
                 return Err(MolError::invalid("invalid virtual-site parent list"));
             }
+            site.geometry.validate()?;
+            if site.geometry.parent_count() != site.parents.len() {
+                return Err(MolError::invalid(
+                    "virtual-site geometry and parent count disagree",
+                ));
+            }
             let unique = site.parents.iter().copied().collect::<HashSet<_>>();
             if unique.len() != site.parents.len() {
                 return Err(MolError::invalid("virtual-site parents must be unique"));
@@ -789,6 +1464,21 @@ impl Topology {
             }
             if sites.insert(site.atom, site.parents.clone()).is_some() {
                 return Err(MolError::invalid("duplicate virtual-site atom"));
+            }
+            site_atoms.insert(site.atom);
+        }
+        for (index, atom) in structure.atoms.iter().enumerate() {
+            if let Some(mass) = atom.mass {
+                let atom_id = AtomId::from_raw(index as u32);
+                if site_atoms.contains(&atom_id) {
+                    if mass.as_da() != 0.0 {
+                        return Err(MolError::invalid("virtual-site atoms must have zero mass"));
+                    }
+                } else if mass.as_da() <= 0.0 {
+                    return Err(MolError::invalid(
+                        "non-virtual-site atom masses must be positive",
+                    ));
+                }
             }
         }
         let mut states = HashMap::new();

@@ -36,6 +36,8 @@ fn pairwise() -> PairwiseNonbonded {
 fn hamiltonian(terms: Vec<PotentialTerm>, pairwise: Option<PairwiseNonbonded>) -> Hamiltonian {
     Hamiltonian {
         terms,
+        cmap_grids: Vec::new(),
+        torsion_tables: Vec::new(),
         pairwise,
         nonbonded: NonbondedRules {
             combination_rule: CombinationRule::LorentzBerthelot,
@@ -50,6 +52,7 @@ fn hamiltonian(terms: Vec<PotentialTerm>, pairwise: Option<PairwiseNonbonded>) -
             boundary: BoundaryCondition::Periodic,
             long_range_electrostatics: LongRangeElectrostatics::ReactionField,
             cutoff: Some(Length::new(0.45)),
+            pme: None,
             force_switch: ForceSwitch::None,
             lj_potential_switch: PotentialSwitch::None,
             coulomb_potential_switch: PotentialSwitch::None,
@@ -205,5 +208,75 @@ fn invalid_parameters_and_unsupported_settings_are_rejected() {
         assert!(hamiltonian(Vec::new(), Some(model))
             .evaluate_reference(&POSITIONS)
             .is_err());
+    }
+}
+
+fn switched(force_switch: bool) -> Hamiltonian {
+    let pairwise = PairwiseNonbonded {
+        charges_e: vec![0.0; 2],
+        type_indexes: vec![0; 2],
+        type_count: 1,
+        lj: vec![LjParameters::new(Length::new(0.31), 0.8)],
+        excluded: Vec::new(),
+        source: "switch test".to_owned(),
+    };
+    let mut model = hamiltonian(Vec::new(), Some(pairwise));
+    model.settings.cutoff = Some(Length::new(0.9));
+    model.settings.switch_distance = Some(Length::new(0.7));
+    if force_switch {
+        model.settings.force_switch = ForceSwitch::Switch;
+    } else {
+        model.settings.lj_potential_switch = PotentialSwitch::Switch;
+    }
+    model
+}
+
+#[test]
+fn switched_lennard_jones_is_smooth_and_vanishes_at_the_cutoff() {
+    let cell = Cell::orthogonal([2.0; 3], [Periodicity::Periodic; 3]).unwrap();
+    for force_switch in [false, true] {
+        let model = switched(force_switch);
+        let at = |distance: f64| {
+            let value = model
+                .evaluate_reference_in_cell(&[0.0, 0.0, 0.0, distance, 0.0, 0.0], &cell)
+                .unwrap();
+            (value.energy_kj_per_mol, value.forces_kj_per_mol_nm[3])
+        };
+        let mut distance = 0.35;
+        while distance < 0.899 {
+            let numeric = -(at(distance + 1.0e-6).0 - at(distance - 1.0e-6).0) / 2.0e-6;
+            let force = at(distance).1;
+            assert!(
+                (numeric - force).abs() < 1.0e-5 * (1.0 + force.abs()),
+                "{distance}: {numeric} vs {force}"
+            );
+            distance += 0.013;
+        }
+        for (energy, force) in [at(0.9 - 1.0e-9), at(0.901)] {
+            assert!(energy.abs() < 1.0e-9 && force.abs() < 1.0e-6);
+        }
+        let (below, above) = (at(0.7 - 1.0e-9), at(0.7 + 1.0e-9));
+        assert!((below.0 - above.0).abs() < 1.0e-7 && (below.1 - above.1).abs() < 1.0e-6);
+        // Below the switch distance the force is that of plain LJ126.
+        let sr6 = (0.31_f64 / 0.5).powi(6);
+        let plain = 24.0 * 0.8 / 0.5 * (2.0 * sr6 * sr6 - sr6);
+        assert!((at(0.5).1 - plain).abs() < 1.0e-10);
+    }
+}
+
+#[test]
+fn contradictory_switching_settings_are_rejected() {
+    let cell = Cell::orthogonal([2.0; 3], [Periodicity::Periodic; 3]).unwrap();
+    let positions = [0.0, 0.0, 0.0, 0.8, 0.0, 0.0];
+    let changes: [fn(&mut Hamiltonian); 3] = [
+        |model| model.settings.lj_potential_switch = PotentialSwitch::Shift,
+        |model| model.settings.switch_distance = None,
+        |model| model.settings.coulomb_potential_switch = PotentialSwitch::Switch,
+    ];
+    for change in changes {
+        let mut model = switched(true);
+        assert!(model.evaluate_reference_in_cell(&positions, &cell).is_ok());
+        change(&mut model);
+        assert!(model.evaluate_reference_in_cell(&positions, &cell).is_err());
     }
 }

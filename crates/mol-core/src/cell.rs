@@ -6,6 +6,12 @@ use crate::{Diagnostic, DiagnosticCode, MolError, MolResult};
 
 pub const MAX_CELL_CONDITION_NUMBER: f64 = 1.0e12;
 
+/// Maximum component-wise difference between copies of the same cell in nm.
+///
+/// GRO stores box vectors to 1e-5 nm and PDB stores lengths to 1e-4 nm, so
+/// copies read from different files agree only to this level.
+pub const CELL_MATCH_TOLERANCE_NM: f64 = 1.0e-4;
+
 /// Maximum number of lattice images examined by [`Cell::minimum_image`].
 pub const MAX_MINIMUM_IMAGE_CANDIDATES: usize = 1_000_000;
 
@@ -175,35 +181,137 @@ impl Cell {
     /// unknown periodicity is rejected.
     pub fn minimum_image(&self, displacement: [f64; 3]) -> MolResult<[f64; 3]> {
         validate_position(displacement)?;
-        if self.periodicity.contains(&Periodicity::Unknown) {
+        MinimumImage::new(self)?.apply(displacement)
+    }
+
+    /// Returns the minimum-image displacement from `first` to `second`.
+    pub fn minimum_image_between(&self, first: [f64; 3], second: [f64; 3]) -> MolResult<[f64; 3]> {
+        validate_position(first)?;
+        validate_position(second)?;
+        self.minimum_image(subtract(second, first))
+    }
+
+    /// Returns the minimum-image distance between two positions.
+    pub fn minimum_image_distance(&self, first: [f64; 3], second: [f64; 3]) -> MolResult<f64> {
+        let displacement = self.minimum_image_between(first, second)?;
+        Ok(norm(displacement))
+    }
+
+    fn condition_number_estimate(&self, inverse: [[f64; 3]; 3]) -> f64 {
+        let norm = |matrix: [[f64; 3]; 3]| {
+            matrix
+                .iter()
+                .map(|row| row.iter().map(|value| value.abs()).sum::<f64>())
+                .fold(0.0_f64, f64::max)
+        };
+        norm(self.vectors) * norm(inverse)
+    }
+
+    pub fn to_diagnostic(&self, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::error(DiagnosticCode::DegenerateCell, message).with_field("cell")
+    }
+}
+
+/// [`Cell::minimum_image`] for many displacements in one cell: the cell is
+/// checked and inverted once.
+#[derive(Debug, Clone, Copy)]
+pub struct MinimumImage {
+    vectors: [[f64; 3]; 3],
+    periodic: [bool; 3],
+    /// `None` when no axis is periodic and displacements stay unchanged.
+    lattice: Option<Lattice>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Lattice {
+    inverse: [[f64; 3]; 3],
+    /// Norms of the reciprocal vectors.
+    reciprocal: [f64; 3],
+    /// No lattice vector along the periodic axes is shorter than this.
+    shortest: f64,
+}
+
+impl MinimumImage {
+    pub fn new(cell: &Cell) -> MolResult<Self> {
+        if cell.periodicity.contains(&Periodicity::Unknown) {
             return Err(MolError::unsupported(
                 "cannot compute a minimum image with unknown periodicity",
             ));
         }
-        if !self.periodicity.contains(&Periodicity::Periodic) {
+        let periodic = cell.periodicity.map(|axis| axis == Periodicity::Periodic);
+        let lattice = if periodic.contains(&true) {
+            let inverse = cell.inverse()?.vectors;
+            let reciprocal = [0, 1, 2].map(|axis| {
+                (0..3)
+                    .map(|row| inverse[row][axis].powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            });
+            // A lattice vector crosses at least one whole layer of some axis.
+            let shortest = (0..3)
+                .filter(|axis| periodic[*axis])
+                .map(|axis| reciprocal[axis].recip())
+                .fold(f64::INFINITY, f64::min);
+            Some(Lattice {
+                inverse,
+                reciprocal,
+                shortest,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            vectors: cell.vectors,
+            periodic,
+            lattice,
+        })
+    }
+
+    /// Same result as [`Cell::minimum_image`].
+    pub fn apply(&self, displacement: [f64; 3]) -> MolResult<[f64; 3]> {
+        validate_position(displacement)?;
+        let Some(lattice) = &self.lattice else {
             return Ok(displacement);
+        };
+        let mut fractional = [0.0_f64; 3];
+        for (axis, component) in fractional.iter_mut().enumerate() {
+            *component = displacement[0] * lattice.inverse[0][axis]
+                + displacement[1] * lattice.inverse[1][axis]
+                + displacement[2] * lattice.inverse[2][axis];
         }
-        let inverse = self.inverse()?;
-        let fractional = self.fractional_coordinates(displacement)?;
+        if fractional.iter().any(|value| !value.is_finite()) {
+            return Err(MolError::invalid("fractional coordinates are not finite"));
+        }
         let mut base = [0.0_f64; 3];
         for axis in 0..3 {
-            if self.periodicity[axis] == Periodicity::Periodic {
+            if self.periodic[axis] {
                 base[axis] = fractional[axis].round();
             }
         }
-        let initial = subtract(displacement, self.cartesian_coordinates(base)?);
+        let shift: [f64; 3] = std::array::from_fn(|component| {
+            base[0] * self.vectors[0][component]
+                + base[1] * self.vectors[1][component]
+                + base[2] * self.vectors[2][component]
+        });
+        if shift.iter().any(|value| !value.is_finite()) {
+            return Err(MolError::invalid("Cartesian coordinates are not finite"));
+        }
+        let initial = subtract(displacement, shift);
         let initial_norm = norm(initial);
+        // Every other image is at least `shortest - initial_norm` long. When
+        // that is longer by more than the tie tolerance, no search is needed.
+        if lattice.shortest * (lattice.shortest - 2.0 * initial_norm)
+            > 2.0 * tie_tolerance(initial_norm * initial_norm)
+        {
+            return Ok(initial);
+        }
         let mut ranges = [(0_i64, 0_i64); 3];
         let mut candidate_count = 1_u128;
         for axis in 0..3 {
-            if self.periodicity[axis] != Periodicity::Periodic {
+            if !self.periodic[axis] {
                 continue;
             }
-            let reciprocal_norm = (0..3)
-                .map(|row| inverse.vectors[row][axis].powi(2))
-                .sum::<f64>()
-                .sqrt();
-            let bound = initial_norm * reciprocal_norm;
+            let bound = initial_norm * lattice.reciprocal[axis];
             if !bound.is_finite() {
                 return Err(MolError::invalid(
                     "minimum-image search bound is not finite",
@@ -261,33 +369,6 @@ impl Cell {
             lattice_combination(self.vectors, best_offsets),
         ))
     }
-
-    /// Returns the minimum-image displacement from `first` to `second`.
-    pub fn minimum_image_between(&self, first: [f64; 3], second: [f64; 3]) -> MolResult<[f64; 3]> {
-        validate_position(first)?;
-        validate_position(second)?;
-        self.minimum_image(subtract(second, first))
-    }
-
-    /// Returns the minimum-image distance between two positions.
-    pub fn minimum_image_distance(&self, first: [f64; 3], second: [f64; 3]) -> MolResult<f64> {
-        let displacement = self.minimum_image_between(first, second)?;
-        Ok(norm(displacement))
-    }
-
-    fn condition_number_estimate(&self, inverse: [[f64; 3]; 3]) -> f64 {
-        let norm = |matrix: [[f64; 3]; 3]| {
-            matrix
-                .iter()
-                .map(|row| row.iter().map(|value| value.abs()).sum::<f64>())
-                .fold(0.0_f64, f64::max)
-        };
-        norm(self.vectors) * norm(inverse)
-    }
-
-    pub fn to_diagnostic(&self, message: impl Into<String>) -> Diagnostic {
-        Diagnostic::error(DiagnosticCode::DegenerateCell, message).with_field("cell")
-    }
 }
 
 fn validate_position(position: [f64; 3]) -> MolResult<()> {
@@ -329,6 +410,11 @@ fn lattice_combination(vectors: [[f64; 3]; 3], offsets: [i64; 3]) -> [f64; 3] {
     result
 }
 
+/// Squared lengths closer than this count as equal.
+fn tie_tolerance(squared: f64) -> f64 {
+    f64::EPSILON * 64.0 * squared.max(1.0)
+}
+
 fn better_candidate(
     squared: f64,
     offsets: [i64; 3],
@@ -338,7 +424,7 @@ fn better_candidate(
     if !best_squared.is_finite() {
         return true;
     }
-    let tolerance = f64::EPSILON * 64.0 * best_squared.max(1.0);
+    let tolerance = tie_tolerance(best_squared);
     if squared < best_squared - tolerance {
         return true;
     }

@@ -7,7 +7,7 @@ use mol_core::{
 use mol_model::{
     BoundaryCondition, CombinationRule, DihedralKind, ForceSwitch, Hamiltonian, LjParameters,
     LongRangeElectrostatics, NonbondedRules, PairwiseNonbonded, PotentialSwitch, PotentialTerm,
-    SimulationSettings, Topology,
+    SimulationSettings, Topology, TorsionTable,
 };
 use mol_ops::{BoundaryPolicy, SliceInput, SliceOptions, SystemSlicer};
 
@@ -45,6 +45,7 @@ fn settings() -> SimulationSettings {
         boundary: BoundaryCondition::NonPeriodic,
         long_range_electrostatics: LongRangeElectrostatics::None,
         cutoff: None,
+        pme: None,
         force_switch: ForceSwitch::None,
         lj_potential_switch: PotentialSwitch::None,
         coulomb_potential_switch: PotentialSwitch::None,
@@ -99,7 +100,11 @@ fn complete_fixture() -> (Structure, Topology, Hamiltonian, Frame, Cell) {
                     .with_source_number(101 + index)
                     .with_residue(residue, Some(chain))
                     .with_formal_charge(index as f64 / 10.0)
-                    .with_mass(Mass::new(12.0 + index as f64)),
+                    .with_mass(Mass::new(if index == 6 {
+                        0.0
+                    } else {
+                        12.0 + index as f64
+                    })),
             )
             .unwrap();
     }
@@ -144,6 +149,8 @@ fn complete_fixture() -> (Structure, Topology, Hamiltonian, Frame, Cell) {
         .unwrap();
 
     let hamiltonian = Hamiltonian {
+        cmap_grids: Vec::new(),
+        torsion_tables: Vec::new(),
         terms: vec![
             PotentialTerm::BondHarmonic {
                 atoms: [atom(0), atom(1)],
@@ -378,6 +385,8 @@ fn crossing_fixture() -> (Structure, Topology, Hamiltonian) {
         .unwrap();
 
     let hamiltonian = Hamiltonian {
+        cmap_grids: Vec::new(),
+        torsion_tables: Vec::new(),
         terms: vec![
             PotentialTerm::BondHarmonic {
                 atoms: [atom(0), atom(3)],
@@ -587,6 +596,8 @@ fn virtual_sites_require_all_parents_and_unselected_sites_are_counted() {
         .unwrap();
     let hamiltonian = Hamiltonian {
         terms: Vec::new(),
+        cmap_grids: Vec::new(),
+        torsion_tables: Vec::new(),
         pairwise: None,
         nonbonded: nonbonded_rules(),
         settings: settings(),
@@ -846,4 +857,68 @@ fn pairwise_parameters_follow_the_selected_atoms() {
         PairwiseNonbonded::excluded_pairs(&result.system.topology)
     );
     assert_eq!(sliced.excluded.len(), 3);
+}
+
+#[test]
+fn ryckaert_bellemans_dihedrals_and_restraints_follow_their_atoms() {
+    let (structure, topology, mut hamiltonian, frame, cell) = complete_fixture();
+    let torsion = |atoms: [usize; 4]| PotentialTerm::DihedralRyckaertBellemans {
+        atoms: atoms.map(atom),
+        coefficients_kj_per_mol: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        source: "test".to_owned(),
+    };
+    let restraint = |index: usize| PotentialTerm::PositionRestraint {
+        atoms: [atom(index)],
+        force_constants_kj_per_mol_nm2: [1.0, 2.0, 3.0],
+        reference_nm: [0.1, 0.2, 0.3],
+        source: "test".to_owned(),
+    };
+    hamiltonian.terms = vec![torsion([0, 1, 2, 3]), restraint(1), restraint(7)];
+    let input = input(
+        &structure,
+        &topology,
+        &hamiltonian,
+        Some(&frame),
+        Some(cell),
+    );
+    let options = SliceOptions {
+        boundary: BoundaryPolicy::DropCrossingTerms,
+    };
+    let kept = SystemSlicer::slice(&input, &[3, 2, 1, 0].map(atom), options).unwrap();
+    assert_eq!(
+        kept.system.hamiltonian.terms,
+        [torsion([3, 2, 1, 0]), restraint(2)]
+    );
+    assert_eq!(kept.report.dropped.position_restraint_terms, 1);
+    let cut = SystemSlicer::slice(&input, &[1, 2].map(atom), options).unwrap();
+    assert_eq!(cut.system.hamiltonian.terms, [restraint(0)]);
+    assert_eq!(cut.report.dropped.dihedral_terms, 1);
+}
+
+#[test]
+fn slices_keep_only_the_torsion_tables_in_use() {
+    let (structure, topology, mut hamiltonian, frame, cell) = complete_fixture();
+    let table = |energy: f64| TorsionTable::new(vec![energy; 3], vec![0.1; 3]).unwrap();
+    let torsion = |atoms: [usize; 4], table: usize| PotentialTerm::DihedralTabulated {
+        atoms: atoms.map(atom),
+        table,
+        scale: 2.0,
+        source: "test".to_owned(),
+    };
+    hamiltonian.torsion_tables = vec![table(0.0), table(1.0), table(2.0)];
+    hamiltonian.terms = vec![torsion([0, 1, 2, 3], 2), torsion([4, 5, 6, 7], 0)];
+    let input = input(
+        &structure,
+        &topology,
+        &hamiltonian,
+        Some(&frame),
+        Some(cell),
+    );
+    let options = SliceOptions {
+        boundary: BoundaryPolicy::DropCrossingTerms,
+    };
+    let sliced = SystemSlicer::slice(&input, &[3, 2, 1, 0].map(atom), options).unwrap();
+    assert_eq!(sliced.system.hamiltonian.terms, [torsion([3, 2, 1, 0], 0)]);
+    assert_eq!(sliced.system.hamiltonian.torsion_tables, [table(2.0)]);
+    assert_eq!(sliced.report.dropped.dihedral_terms, 1);
 }

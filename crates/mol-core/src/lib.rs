@@ -4,13 +4,17 @@
 
 mod cell;
 mod diagnostic;
+mod elements;
 mod frame;
 mod ids;
 mod structure;
 mod units;
 
-pub use cell::{Cell, Periodicity, MAX_MINIMUM_IMAGE_CANDIDATES};
+pub use cell::{
+    Cell, MinimumImage, Periodicity, CELL_MATCH_TOLERANCE_NM, MAX_MINIMUM_IMAGE_CANDIDATES,
+};
 pub use diagnostic::{Diagnostic, DiagnosticCode, Severity};
+pub use elements::{atomic_number, atomic_weight, element_symbol};
 pub use frame::Frame;
 pub use ids::{AtomId, BondId, ChainId, ResidueId};
 pub use structure::{Atom, Bond, BondOrder, Chain, NewAtom, Residue, Structure, StructureBuilder};

@@ -1,14 +1,49 @@
 use mol_core::{AtomId, Diagnostic, DiagnosticCode, MolError, MolResult, Structure};
 use serde::{Deserialize, Serialize};
 
-pub const SELECTION_VOCABULARY_VERSION: u32 = 1;
+use crate::vocabulary::{SelectionClass, SELECTION_VOCABULARY_VERSION};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectionField {
     Name,
     Element,
+    /// Residue number from the source file.
     Resid,
+    Resname,
+    Chain,
+    /// Zero-based position in the structure.
+    Index,
+    /// Atom number from the source file.
+    Serial,
+}
+
+impl SelectionField {
+    const ALL: [Self; 7] = [
+        Self::Name,
+        Self::Element,
+        Self::Resid,
+        Self::Resname,
+        Self::Chain,
+        Self::Index,
+        Self::Serial,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Element => "element",
+            Self::Resid => "resid",
+            Self::Resname => "resname",
+            Self::Chain => "chain",
+            Self::Index => "index",
+            Self::Serial => "serial",
+        }
+    }
+
+    const fn is_integer(self) -> bool {
+        matches!(self, Self::Resid | Self::Index | Self::Serial)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,12 +51,21 @@ pub enum SelectionField {
 pub enum SelectionComparator {
     Eq,
     Neq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SelectionValue {
     Pattern(String),
-    Residue(i32),
+    Integer(i64),
+    /// Both ends are included.
+    Range {
+        first: i64,
+        last: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +80,10 @@ pub enum SelectionExpression {
         field: SelectionField,
         comparator: SelectionComparator,
         value: SelectionValue,
+        span: SelectionSpan,
+    },
+    Class {
+        class: SelectionClass,
         span: SelectionSpan,
     },
     And(Box<SelectionExpression>, Box<SelectionExpression>),
@@ -71,6 +119,19 @@ impl SelectionResult {
     }
 }
 
+/// The properties of one atom that a selection can test.
+///
+/// File adapters can fill this directly, without building a [`Structure`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AtomRecord<'a> {
+    pub name: &'a str,
+    pub element: Option<&'a str>,
+    pub residue_name: Option<&'a str>,
+    pub residue_number: Option<i32>,
+    pub chain: Option<&'a str>,
+    pub serial: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
     source: String,
@@ -85,6 +146,7 @@ impl Selection {
             tokens,
             source: &source,
             position: 0,
+            nesting: 0,
         };
         let expression = parser.parse_expression()?;
         if parser.current().kind != TokenKind::Eof {
@@ -103,16 +165,46 @@ impl Selection {
         options: SelectionOptions,
     ) -> MolResult<SelectionResult> {
         structure.validate()?;
+        self.evaluate_records(
+            structure.atoms.iter().map(|atom| {
+                let residue = atom
+                    .residue
+                    .map(|residue| &structure.residues[residue.index()]);
+                let chain = atom
+                    .chain
+                    .or_else(|| residue.and_then(|residue| residue.chain))
+                    .map(|chain| structure.chains[chain.index()].name.as_str());
+                AtomRecord {
+                    name: &atom.name,
+                    element: atom.element.as_deref(),
+                    residue_name: residue.map(|residue| residue.name.as_str()),
+                    residue_number: residue.and_then(|residue| residue.source_number),
+                    chain,
+                    serial: atom.source_number,
+                }
+            }),
+            options,
+        )
+    }
+
+    /// Evaluates the selection over atoms given in structure order.
+    pub fn evaluate_records<'a>(
+        &self,
+        records: impl IntoIterator<Item = AtomRecord<'a>>,
+        options: SelectionOptions,
+    ) -> MolResult<SelectionResult> {
         let mut atoms = Vec::new();
-        for atom in &structure.atoms {
+        for (index, record) in records.into_iter().enumerate() {
+            let id = AtomId::from_index(index)
+                .ok_or_else(|| MolError::invalid("too many atoms to select from"))?;
             let context = EvaluationContext {
-                structure,
-                atom,
+                id,
+                record,
                 options,
                 source: &self.source,
             };
             if evaluate_expression(&self.expression, &context)? {
-                atoms.push(atom.id);
+                atoms.push(id);
             }
         }
         Ok(SelectionResult { atoms })
@@ -130,14 +222,14 @@ struct Token {
 enum TokenKind {
     LeftParen,
     RightParen,
-    Eq,
-    Neq,
+    Comparator(SelectionComparator),
     And,
     Or,
     Not,
     Ident(String),
     String(String),
-    Integer(i32),
+    Integer(i64),
+    Range(i64, i64),
     Eof,
 }
 
@@ -163,14 +255,24 @@ fn lex(source: &str) -> MolResult<Vec<Token>> {
                     return Err(selection_error(source, start, "expected '==' after '='"));
                 }
                 token_end = start + 2;
-                TokenKind::Eq
+                TokenKind::Comparator(SelectionComparator::Eq)
             }
             '!' => {
                 if chars.next_if(|(_, value)| *value == '=').is_none() {
                     return Err(selection_error(source, start, "expected '!=' after '!'"));
                 }
                 token_end = start + 2;
-                TokenKind::Neq
+                TokenKind::Comparator(SelectionComparator::Neq)
+            }
+            '<' | '>' => {
+                let inclusive = chars.next_if(|(_, value)| *value == '=').is_some();
+                token_end = start + 1 + usize::from(inclusive);
+                TokenKind::Comparator(match (character, inclusive) {
+                    ('<', false) => SelectionComparator::Lt,
+                    ('<', true) => SelectionComparator::Le,
+                    (_, false) => SelectionComparator::Gt,
+                    (_, true) => SelectionComparator::Ge,
+                })
             }
             '\'' | '"' => {
                 let (value, end) = lex_string(source, start, character, &mut chars)?;
@@ -181,7 +283,10 @@ fn lex(source: &str) -> MolResult<Vec<Token>> {
                 let mut end = start + character.len_utf8();
                 while let Some(&(next_start, next_character)) = chars.peek() {
                     if next_character.is_whitespace()
-                        || matches!(next_character, '(' | ')' | '=' | '!' | '\'' | '"')
+                        || matches!(
+                            next_character,
+                            '(' | ')' | '=' | '!' | '<' | '>' | '\'' | '"'
+                        )
                     {
                         break;
                     }
@@ -190,12 +295,30 @@ fn lex(source: &str) -> MolResult<Vec<Token>> {
                 }
                 token_end = end;
                 let word = &source[start..end];
-                let digits = word.strip_prefix('-').unwrap_or(word);
-                if !digits.is_empty() && digits.chars().all(|value| value.is_ascii_digit()) {
-                    let value = word.parse::<i32>().map_err(|_| {
-                        selection_error(source, start, "residue integer exceeds the i32 range")
+                if let Some(value) = parse_integer(word) {
+                    let value = value.ok_or_else(|| {
+                        selection_error(source, start, "integer exceeds the supported range")
                     })?;
                     TokenKind::Integer(value)
+                } else if let Some((first, last)) = word
+                    .split_once(':')
+                    .and_then(|(first, last)| Some((parse_integer(first)?, parse_integer(last)?)))
+                {
+                    let (Some(first), Some(last)) = (first, last) else {
+                        return Err(selection_error(
+                            source,
+                            start,
+                            "integer exceeds the supported range",
+                        ));
+                    };
+                    if first > last {
+                        return Err(selection_error(
+                            source,
+                            start,
+                            "range start must not exceed its end",
+                        ));
+                    }
+                    TokenKind::Range(first, last)
                 } else if word.eq_ignore_ascii_case("and") {
                     TokenKind::And
                 } else if word.eq_ignore_ascii_case("or") {
@@ -216,6 +339,13 @@ fn lex(source: &str) -> MolResult<Vec<Token>> {
         len: 0,
     });
     Ok(tokens)
+}
+
+/// `None` when the word is not an integer, `Some(None)` when it overflows.
+fn parse_integer(word: &str) -> Option<Option<i64>> {
+    let digits = word.strip_prefix('-').unwrap_or(word);
+    (!digits.is_empty() && digits.chars().all(|value| value.is_ascii_digit()))
+        .then(|| word.parse::<i64>().ok())
 }
 
 fn lex_string(
@@ -260,10 +390,35 @@ fn lex_string(
     Err(selection_error(source, start, "unterminated quoted string"))
 }
 
+/// Parentheses and `not` inside each other. Every level takes stack space, and a
+/// thread may have little of it.
+const MAX_NESTING: usize = 256;
+
 struct Parser<'a> {
     tokens: Vec<Token>,
     source: &'a str,
     position: usize,
+    nesting: usize,
+}
+
+/// Joins operands in order. The tree is balanced: a list of a hundred thousand atom
+/// indexes must not become as many levels.
+fn join(
+    mut operands: Vec<SelectionExpression>,
+    operator: fn(Box<SelectionExpression>, Box<SelectionExpression>) -> SelectionExpression,
+) -> Option<SelectionExpression> {
+    while operands.len() > 1 {
+        let mut joined = Vec::with_capacity(operands.len().div_ceil(2));
+        let mut rest = operands.into_iter();
+        while let Some(left) = rest.next() {
+            joined.push(match rest.next() {
+                Some(right) => operator(Box::new(left), Box::new(right)),
+                None => left,
+            });
+        }
+        operands = joined;
+    }
+    operands.pop()
 }
 
 impl Parser<'_> {
@@ -284,29 +439,48 @@ impl Parser<'_> {
     }
 
     fn parse_or(&mut self) -> MolResult<SelectionExpression> {
-        let mut expression = self.parse_and()?;
+        let mut operands = vec![self.parse_and()?];
         while self.current().kind == TokenKind::Or {
             self.advance();
-            let right = self.parse_and()?;
-            expression = SelectionExpression::Or(Box::new(expression), Box::new(right));
+            operands.push(self.parse_and()?);
         }
-        Ok(expression)
+        self.joined(operands, SelectionExpression::Or)
     }
 
     fn parse_and(&mut self) -> MolResult<SelectionExpression> {
-        let mut expression = self.parse_unary()?;
+        let mut operands = vec![self.parse_unary()?];
         while self.current().kind == TokenKind::And {
             self.advance();
-            let right = self.parse_unary()?;
-            expression = SelectionExpression::And(Box::new(expression), Box::new(right));
+            operands.push(self.parse_unary()?);
         }
-        Ok(expression)
+        self.joined(operands, SelectionExpression::And)
+    }
+
+    fn joined(
+        &self,
+        operands: Vec<SelectionExpression>,
+        operator: fn(Box<SelectionExpression>, Box<SelectionExpression>) -> SelectionExpression,
+    ) -> MolResult<SelectionExpression> {
+        join(operands, operator).ok_or_else(|| self.error_at_current("expected an expression"))
+    }
+
+    fn nested(
+        &mut self,
+        parse: fn(&mut Self) -> MolResult<SelectionExpression>,
+    ) -> MolResult<SelectionExpression> {
+        if self.nesting == MAX_NESTING {
+            return Err(self.error_at_current("the selection is nested too deeply"));
+        }
+        self.nesting += 1;
+        let expression = parse(self);
+        self.nesting -= 1;
+        expression
     }
 
     fn parse_unary(&mut self) -> MolResult<SelectionExpression> {
         if self.current().kind == TokenKind::Not {
             self.advance();
-            let expression = self.parse_unary()?;
+            let expression = self.nested(Self::parse_unary)?;
             Ok(SelectionExpression::Not(Box::new(expression)))
         } else {
             self.parse_primary()
@@ -316,7 +490,7 @@ impl Parser<'_> {
     fn parse_primary(&mut self) -> MolResult<SelectionExpression> {
         if self.current().kind == TokenKind::LeftParen {
             self.advance();
-            let expression = self.parse_expression()?;
+            let expression = self.nested(Self::parse_expression)?;
             if self.current().kind != TokenKind::RightParen {
                 return Err(self.error_at_current("expected ')'"));
             }
@@ -327,48 +501,108 @@ impl Parser<'_> {
         }
     }
 
+    /// Reads a class, `FIELD OP VALUE`, or the short form `FIELD VALUE...`,
+    /// which matches any of the listed values.
     fn parse_predicate(&mut self) -> MolResult<SelectionExpression> {
         let field_token = self.current().clone();
-        let TokenKind::Ident(field_name) = &field_token.kind else {
-            return Err(self.error_at_current("expected a selection field"));
+        let TokenKind::Ident(word) = &field_token.kind else {
+            return Err(self.error_at_current("expected a selection field or class"));
         };
-        let field = if field_name.eq_ignore_ascii_case("name") {
-            SelectionField::Name
-        } else if field_name.eq_ignore_ascii_case("element") {
-            SelectionField::Element
-        } else if field_name.eq_ignore_ascii_case("resid") {
-            SelectionField::Resid
-        } else {
+        if let Some(class) = SelectionClass::from_word(word) {
+            self.advance();
+            return Ok(SelectionExpression::Class {
+                class,
+                span: SelectionSpan {
+                    start: field_token.start,
+                    len: field_token.len,
+                },
+            });
+        }
+        let Some(field) = SelectionField::ALL
+            .into_iter()
+            .find(|field| word.eq_ignore_ascii_case(field.as_str()))
+        else {
+            let words = SelectionField::ALL
+                .map(SelectionField::as_str)
+                .into_iter()
+                .chain(SelectionClass::ALL.map(SelectionClass::as_str))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(self.error_at_token(
                 &field_token,
                 format!(
-                    "unknown selection field '{field_name}'; vocabulary v{SELECTION_VOCABULARY_VERSION} supports name, element, and resid"
+                    "unknown selection word '{word}'; vocabulary v{SELECTION_VOCABULARY_VERSION} supports {words}"
                 ),
             ));
         };
         self.advance();
-        let comparator = match self.current().kind {
-            TokenKind::Eq => SelectionComparator::Eq,
-            TokenKind::Neq => SelectionComparator::Neq,
-            _ => return Err(self.error_at_current("expected '==' or '!='")),
-        };
-        self.advance();
-        let value_token = self.current().clone();
-        let value = match (field, &value_token.kind) {
-            (SelectionField::Resid, TokenKind::Integer(value)) => SelectionValue::Residue(*value),
-            (SelectionField::Name | SelectionField::Element, TokenKind::Ident(value)) => {
+        if let TokenKind::Comparator(comparator) = self.current().kind {
+            if !field.is_integer()
+                && !matches!(
+                    comparator,
+                    SelectionComparator::Eq | SelectionComparator::Neq
+                )
+            {
+                return Err(self
+                    .error_at_current(format!("{} supports only '==' and '!='", field.as_str())));
+            }
+            self.advance();
+            return self.parse_value(&field_token, field, comparator);
+        }
+        let mut operands = vec![self.parse_value(&field_token, field, SelectionComparator::Eq)?];
+        while matches!(
+            self.current().kind,
+            TokenKind::Ident(_)
+                | TokenKind::String(_)
+                | TokenKind::Integer(_)
+                | TokenKind::Range(..)
+        ) {
+            operands.push(self.parse_value(&field_token, field, SelectionComparator::Eq)?);
+        }
+        self.joined(operands, SelectionExpression::Or)
+    }
+
+    fn parse_value(
+        &mut self,
+        field_token: &Token,
+        field: SelectionField,
+        comparator: SelectionComparator,
+    ) -> MolResult<SelectionExpression> {
+        let token = self.current().clone();
+        let equality = matches!(
+            comparator,
+            SelectionComparator::Eq | SelectionComparator::Neq
+        );
+        let value = match (&token.kind, field.is_integer()) {
+            (TokenKind::Integer(value), true) => SelectionValue::Integer(*value),
+            (TokenKind::Range(first, last), true) if equality => SelectionValue::Range {
+                first: *first,
+                last: *last,
+            },
+            (TokenKind::Range(..), true) => {
+                return Err(self.error_at_token(&token, "a range works only with '==' and '!='"))
+            }
+            (TokenKind::Ident(value) | TokenKind::String(value), false) => {
                 SelectionValue::Pattern(value.clone())
             }
-            (SelectionField::Name | SelectionField::Element, TokenKind::String(value)) => {
-                SelectionValue::Pattern(value.clone())
+            // Chain labels and residue names may be digits, as in chain 1.
+            (TokenKind::Integer(_), false)
+                if matches!(field, SelectionField::Chain | SelectionField::Resname) =>
+            {
+                SelectionValue::Pattern(
+                    self.source[token.start..token.start + token.len].to_owned(),
+                )
             }
-            (SelectionField::Resid, _) => {
-                return Err(self.error_at_token(&value_token, "resid requires an integer value"))
-            }
-            (SelectionField::Name | SelectionField::Element, _) => {
+            (_, true) => {
                 return Err(self.error_at_token(
-                    &value_token,
-                    "name and element require a string or wildcard pattern",
+                    &token,
+                    format!("{} requires an integer value", field.as_str()),
+                ))
+            }
+            (_, false) => {
+                return Err(self.error_at_token(
+                    &token,
+                    format!("{} requires a string or wildcard pattern", field.as_str()),
                 ))
             }
         };
@@ -379,7 +613,7 @@ impl Parser<'_> {
             value,
             span: SelectionSpan {
                 start: field_token.start,
-                len: value_token.start + value_token.len - field_token.start,
+                len: token.start + token.len - field_token.start,
             },
         })
     }
@@ -394,8 +628,8 @@ impl Parser<'_> {
 }
 
 struct EvaluationContext<'a> {
-    structure: &'a Structure,
-    atom: &'a mol_core::Atom,
+    id: AtomId,
+    record: AtomRecord<'a>,
     options: SelectionOptions,
     source: &'a str,
 }
@@ -411,6 +645,11 @@ fn evaluate_expression(
             value,
             span,
         } => evaluate_predicate(*field, *comparator, value, *span, context),
+        SelectionExpression::Class { class, span } => match context.record.residue_name {
+            Some(residue) => Ok(class.contains(context.record.name, residue)),
+            None if class.needs_residue_name() => missing_field(*span, "residue name", context),
+            None => Ok(class.contains(context.record.name, "")),
+        },
         SelectionExpression::And(left, right) => {
             Ok(evaluate_expression(left, context)? && evaluate_expression(right, context)?)
         }
@@ -428,74 +667,62 @@ fn evaluate_predicate(
     span: SelectionSpan,
     context: &EvaluationContext<'_>,
 ) -> MolResult<bool> {
-    let structure = context.structure;
-    let atom = context.atom;
-    let matched = match field {
-        SelectionField::Name => {
-            let SelectionValue::Pattern(pattern) = value else {
-                return Err(MolError::invalid(
-                    "name predicate has an invalid typed value",
-                ));
-            };
-            wildcard_match(pattern, &atom.name, false)
+    let record = &context.record;
+    let (text, number, missing) = match field {
+        SelectionField::Name => (Some(record.name), None, "name"),
+        SelectionField::Element => (record.element, None, "element"),
+        SelectionField::Resname => (record.residue_name, None, "residue name"),
+        SelectionField::Chain => (record.chain, None, "chain"),
+        SelectionField::Resid => (
+            None,
+            record.residue_number.map(i64::from),
+            "residue/source_number",
+        ),
+        SelectionField::Index => (None, i64::try_from(context.id.index()).ok(), "index"),
+        SelectionField::Serial => (None, record.serial.map(i64::from), "source_number"),
+    };
+    let ordering = match (value, text, number) {
+        (SelectionValue::Pattern(pattern), Some(text), _) => {
+            let matched = wildcard_match(pattern, text, field == SelectionField::Element);
+            return Ok(matched == (comparator == SelectionComparator::Eq));
         }
-        SelectionField::Element => {
-            let SelectionValue::Pattern(pattern) = value else {
-                return Err(MolError::invalid(
-                    "element predicate has an invalid typed value",
-                ));
-            };
-            let Some(element) = &atom.element else {
-                return missing_field(span, field, context);
-            };
-            wildcard_match(pattern, element, true)
+        (SelectionValue::Range { first, last }, _, Some(number)) => {
+            let matched = (*first..=*last).contains(&number);
+            return Ok(matched == (comparator == SelectionComparator::Eq));
         }
-        SelectionField::Resid => {
-            let SelectionValue::Residue(expected_residue) = value else {
-                return Err(MolError::invalid(
-                    "resid predicate has an invalid typed value",
-                ));
-            };
-            let Some(residue_id) = atom.residue else {
-                return missing_field(span, field, context);
-            };
-            let Some(residue) = structure.residues.get(residue_id.index()) else {
-                return Err(MolError::invalid("residue reference is out of bounds"));
-            };
-            let Some(source_number) = residue.source_number else {
-                return missing_field(span, field, context);
-            };
-            source_number == *expected_residue
+        (SelectionValue::Integer(value), _, Some(number)) => number.cmp(value),
+        (_, None, None) => return missing_field(span, missing, context),
+        _ => {
+            return Err(MolError::invalid(
+                "selection predicate has an invalid typed value",
+            ))
         }
     };
     Ok(match comparator {
-        SelectionComparator::Eq => matched,
-        SelectionComparator::Neq => !matched,
+        SelectionComparator::Eq => ordering.is_eq(),
+        SelectionComparator::Neq => ordering.is_ne(),
+        SelectionComparator::Lt => ordering.is_lt(),
+        SelectionComparator::Le => ordering.is_le(),
+        SelectionComparator::Gt => ordering.is_gt(),
+        SelectionComparator::Ge => ordering.is_ge(),
     })
 }
 
 fn missing_field(
     span: SelectionSpan,
-    field: SelectionField,
+    field: &str,
     context: &EvaluationContext<'_>,
 ) -> MolResult<bool> {
     match context.options.missing_field {
         MissingFieldPolicy::Skip => Ok(false),
-        MissingFieldPolicy::Error => {
-            let field = match field {
-                SelectionField::Name => "name",
-                SelectionField::Element => "element",
-                SelectionField::Resid => "residue/source_number",
-            };
-            Err(selection_error(
-                context.source,
-                span.start,
-                format!(
-                    "atom {} cannot evaluate {field}: required field is missing",
-                    context.atom.id.index()
-                ),
-            ))
-        }
+        MissingFieldPolicy::Error => Err(selection_error(
+            context.source,
+            span.start,
+            format!(
+                "atom {} cannot evaluate {field}: required field is missing",
+                context.id.index()
+            ),
+        )),
     }
 }
 

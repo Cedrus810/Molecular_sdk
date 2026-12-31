@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use mol_core::{AtomId, MolError, NewAtom, Structure};
-use mol_ops::{MissingFieldPolicy, Selection, SelectionOptions, SelectionValue};
+use mol_ops::{AtomRecord, MissingFieldPolicy, Selection, SelectionOptions, SelectionValue};
 
 fn structure() -> Structure {
     let mut structure = Structure::new();
@@ -177,7 +177,7 @@ fn residue_selection_uses_source_numbers() {
 #[test]
 fn parser_rejects_unknown_vocabulary_and_type_errors_with_positions() {
     for source in [
-        "protein",
+        "lipid",
         "name = C1",
         "resid == \"10\"",
         "name == 1",
@@ -247,4 +247,138 @@ fn negative_residue_numbers_are_selectable() {
         .evaluate(&structure, SelectionOptions::default())
         .unwrap();
     assert_eq!(result.atoms, [AtomId::from_raw(0)]);
+}
+
+/// Atom name, residue name, residue number, chain.
+const RECORDS: [(&str, &str, i32, &str); 12] = [
+    ("N", "NALA", 1, "A"),
+    ("CA", "NALA", 1, "A"),
+    ("HB1", "NALA", 1, "A"),
+    ("CB", "HIE", 2, "A"),
+    ("O", "GLY", 3, "B"),
+    ("P", "DA5", 4, "1"),
+    ("O", "HOH", 5, "W"),
+    ("H1", "HOH", 5, "W"),
+    ("CA", "CA", 6, "W"),
+    ("Na+", "Na+", 7, "W"),
+    ("C1", "LIG", -8, "L"),
+    ("C2", "LIG", -8, "L"),
+];
+
+fn select_records(source: &str) -> Vec<usize> {
+    let records = RECORDS
+        .iter()
+        .enumerate()
+        .map(|(index, (name, residue, number, chain))| AtomRecord {
+            name,
+            element: None,
+            residue_name: Some(residue),
+            residue_number: Some(*number),
+            chain: Some(chain),
+            serial: Some(index as u32 * 10 + 100),
+        });
+    Selection::parse(source)
+        .unwrap()
+        .evaluate_records(records, SelectionOptions::default())
+        .unwrap()
+        .atoms
+        .into_iter()
+        .map(AtomId::index)
+        .collect()
+}
+
+#[test]
+fn classes_follow_the_versioned_vocabulary() {
+    assert_eq!(select_records("protein"), [0, 1, 2, 3, 4]);
+    assert_eq!(select_records("protein and not name H*"), [0, 1, 3, 4]);
+    assert_eq!(select_records("Backbone"), [0, 1, 4]);
+    assert_eq!(select_records("water"), [6, 7]);
+    // The calcium ion shares its name with the alpha carbon.
+    assert_eq!(select_records("ion"), [8, 9]);
+    assert_eq!(select_records("nucleic"), [5]);
+    assert_eq!(select_records("all").len(), RECORDS.len());
+    assert!(select_records("none").is_empty());
+    assert_eq!(
+        select_records("not (protein or nucleic or water or ion)"),
+        [10, 11]
+    );
+    let nameless = [AtomRecord {
+        name: "C",
+        ..AtomRecord::default()
+    }];
+    let selection = Selection::parse("protein").unwrap();
+    assert!(selection
+        .evaluate_records(nameless, SelectionOptions::default())
+        .is_err());
+    let all = Selection::parse("all").unwrap();
+    assert_eq!(
+        all.evaluate_records(nameless, SelectionOptions::default())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn integer_fields_support_ranges_and_ordering() {
+    assert_eq!(select_records("resid 2:4"), [3, 4, 5]);
+    assert_eq!(select_records("resid != -8:5"), [8, 9]);
+    assert_eq!(select_records("resid < 0"), [10, 11]);
+    assert_eq!(select_records("index <= 1 or index > 10"), [0, 1, 11]);
+    assert_eq!(select_records("index>=11"), [11]);
+    assert_eq!(select_records("serial == 130"), [3]);
+    for source in [
+        "resid 4:2",
+        "resid < 2:4",
+        "resid 1:x",
+        "name < C",
+        "index == 99999999999999999999",
+    ] {
+        assert!(Selection::parse(source).is_err(), "accepted {source:?}");
+    }
+}
+
+#[test]
+fn values_without_an_operator_form_a_list() {
+    assert_eq!(select_records("name N CA and chain A"), [0, 1]);
+    assert_eq!(
+        select_records("resname LIG 'HOH' and not name H*"),
+        [6, 10, 11]
+    );
+    assert_eq!(select_records("resid 1 3:4"), [0, 1, 2, 4, 5]);
+    assert_eq!(select_records("chain 1 L"), [5, 10, 11]);
+    assert_eq!(select_records("chain == 1"), [5]);
+    assert!(Selection::parse("name").is_err());
+    assert!(Selection::parse("name and water").is_err());
+}
+
+#[test]
+fn long_lists_and_deep_nesting_do_not_exhaust_the_stack() {
+    // A thread with little stack, as in a C program.
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let list = (0..200_000).map(|index| format!(" {index}"));
+            assert_eq!(
+                select_records(&format!("index{}", list.collect::<String>())).len(),
+                12
+            );
+            let terms = vec!["index == 3"; 100_000];
+            assert_eq!(select_records(&terms.join(" or ")), [3]);
+            assert_eq!(select_records(&terms.join(" and ")), [3]);
+            let nested =
+                |levels: usize| format!("{}index 3{}", "(".repeat(levels), ")".repeat(levels));
+            assert_eq!(select_records(&nested(200)), [3]);
+            assert_eq!(
+                select_records(&format!("{}index 3", "not ".repeat(200))),
+                [3]
+            );
+            for source in [nested(100_000), "not ".repeat(100_000)] {
+                let error = Selection::parse(source).unwrap_err().to_string();
+                assert!(error.contains("nested too deeply"));
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

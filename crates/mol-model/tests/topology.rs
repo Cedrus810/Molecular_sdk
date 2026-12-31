@@ -3,7 +3,7 @@
 use mol_core::{AtomId, Length, NewAtom, Structure};
 use mol_model::{
     AngleTermId, BondTermId, ConstraintId, DihedralKind, DihedralTermId, ExceptionPairId,
-    ExclusionId, Topology, VirtualSiteId,
+    ExclusionId, FixedDistanceSite, Topology, VirtualSiteGeometry, VirtualSiteId,
 };
 
 fn structure(atom_count: usize) -> Structure {
@@ -307,4 +307,266 @@ fn exception_builder_validates_explicit_lj_overrides() {
             Some(0.08),
         )
         .is_err());
+}
+
+#[test]
+fn reconstructs_linear_and_out_of_plane_virtual_sites() {
+    let atom = atoms(5);
+    let mut topology = Topology::new();
+    topology
+        .add_virtual_site_with_geometry(
+            atom[3],
+            vec![atom[0], atom[1]],
+            VirtualSiteGeometry::Linear {
+                weights: vec![0.25, 0.75],
+            },
+        )
+        .unwrap();
+    topology
+        .add_virtual_site_with_geometry(
+            atom[4],
+            vec![atom[0], atom[1], atom[2]],
+            VirtualSiteGeometry::OutOfPlane {
+                weights: [0.2, 0.3, 0.5],
+                cross_coefficient: 2.0,
+            },
+        )
+        .unwrap();
+    let mut positions = [
+        0.0, 0.0, 0.0, //
+        1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, //
+        9.0, 9.0, 9.0, //
+        9.0, 9.0, 9.0,
+    ];
+    topology.reconstruct_virtual_sites(&mut positions).unwrap();
+    assert_eq!(positions[9..12], [0.75, 0.0, 0.0]);
+    assert_eq!(positions[12..15], [0.3, 0.5, 2.0]);
+}
+
+#[test]
+fn propagates_nested_virtual_site_forces_and_zeroes_site_forces() {
+    let atom = atoms(4);
+    let mut topology = Topology::new();
+    topology
+        .add_virtual_site_with_geometry(
+            atom[2],
+            vec![atom[0], atom[1]],
+            VirtualSiteGeometry::Linear {
+                weights: vec![0.5, 0.5],
+            },
+        )
+        .unwrap();
+    topology
+        .add_virtual_site_with_geometry(
+            atom[3],
+            vec![atom[2], atom[1]],
+            VirtualSiteGeometry::Linear {
+                weights: vec![0.25, 0.75],
+            },
+        )
+        .unwrap();
+    let positions = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 9.0, 9.0, 9.0];
+    let mut forces = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 8.0, 12.0];
+    topology
+        .propagate_virtual_site_forces(&positions, &mut forces)
+        .unwrap();
+    assert_eq!(forces[6..9], [0.0, 0.0, 0.0]);
+    assert_eq!(forces[9..12], [0.0, 0.0, 0.0]);
+    assert_eq!(forces[0..3], [0.5, 1.0, 1.5]);
+    assert_eq!(forces[3..6], [3.5, 7.0, 10.5]);
+}
+
+const PARENTS: [[f64; 3]; 4] = [
+    [0.02, -0.01, 0.03],
+    [0.14, 0.02, -0.01],
+    [-0.03, 0.12, 0.05],
+    [0.01, -0.06, 0.13],
+];
+
+fn frame(x: &[f64], y: &[f64], position_nm: [f64; 3]) -> VirtualSiteGeometry {
+    let mut origin = vec![0.0; x.len()];
+    origin[0] = 1.0;
+    VirtualSiteGeometry::LocalFrame {
+        origin,
+        x: x.to_vec(),
+        y: y.to_vec(),
+        position_nm,
+    }
+}
+
+#[test]
+fn local_frame_forces_are_the_gradient_of_the_position() {
+    let third = 1.0 / 3.0;
+    let sites = [
+        frame(&[-1.0, 1.0], &[-1.0, 1.0], [-0.05, 0.0, 0.0]),
+        frame(&[-1.0, 1.0, 0.0], &[-1.0, 0.0, 1.0], [0.03, 0.04, -0.02]),
+        frame(&[-1.0, 0.5, 0.5], &[-1.0, 1.0, 0.0], [-0.02, 0.0, 0.05]),
+        frame(
+            &[-1.0, third, third, third],
+            &[-1.0, 1.0, 0.0, 0.0],
+            [-0.04, 0.0, 0.0],
+        ),
+        VirtualSiteGeometry::LocalFrame {
+            origin: vec![0.2, 0.5, 0.3],
+            x: vec![0.4, -1.0, 0.6],
+            y: vec![-0.7, 0.1, 0.6],
+            position_nm: [0.01, -0.03, 0.06],
+        },
+    ];
+    let force = [3.0, -5.0, 7.0];
+    let work = |site: &VirtualSiteGeometry, parents: &[[f64; 3]]| {
+        let place = site.position(parents).unwrap();
+        (0..3).map(|axis| place[axis] * force[axis]).sum::<f64>()
+    };
+    for site in sites {
+        let parents = PARENTS[..site.parent_count()].to_vec();
+        let spread = site.distribute_force(&parents, force).unwrap();
+        for parent in 0..parents.len() {
+            for axis in 0..3 {
+                let step = 1.0e-5;
+                let mut moved = parents.clone();
+                moved[parent][axis] += step;
+                let after = work(&site, &moved);
+                moved[parent][axis] -= 2.0 * step;
+                let slope = (after - work(&site, &moved)) / (2.0 * step);
+                assert!(
+                    (spread[parent][axis] - slope).abs() < 1.0e-6,
+                    "{site:?} {parent} {axis}: {} {slope}",
+                    spread[parent][axis]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_distance_sites_follow_the_gromacs_definitions() {
+    let [i, j, k, _] = PARENTS;
+    let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let along = |start: [f64; 3], direction: [f64; 3], distance: f64| {
+        let scale = distance / dot(direction, direction).sqrt();
+        std::array::from_fn::<f64, 3, _>(|axis| start[axis] + scale * direction[axis])
+    };
+    let (ij, jk) = (minus(j, i), minus(k, j));
+    let angle = 100.0_f64.to_radians();
+    let side = dot(ij, jk) / dot(ij, ij);
+    let across = std::array::from_fn(|axis| jk[axis] - side * ij[axis]);
+    for (site, expected) in [
+        (
+            FixedDistanceSite::Line { distance_nm: -0.06 },
+            along(i, ij, -0.06),
+        ),
+        (
+            FixedDistanceSite::Plane {
+                fraction: 0.3,
+                distance_nm: 0.05,
+            },
+            along(
+                i,
+                std::array::from_fn(|axis| ij[axis] + 0.3 * jk[axis]),
+                0.05,
+            ),
+        ),
+        (
+            FixedDistanceSite::Angle {
+                angle_rad: angle,
+                distance_nm: 0.04,
+            },
+            along(along(i, ij, 0.04 * angle.cos()), across, 0.04 * angle.sin()),
+        ),
+    ] {
+        let geometry = VirtualSiteGeometry::from_fixed_distance(site);
+        let place = geometry
+            .position(&PARENTS[..geometry.parent_count()])
+            .unwrap();
+        for axis in 0..3 {
+            assert!((place[axis] - expected[axis]).abs() < 1.0e-14, "{site:?}");
+        }
+        let numbers = |site: FixedDistanceSite| match site {
+            FixedDistanceSite::Line { distance_nm } => [0.0, distance_nm],
+            FixedDistanceSite::Plane {
+                fraction,
+                distance_nm,
+            } => [fraction, distance_nm],
+            FixedDistanceSite::Angle {
+                angle_rad,
+                distance_nm,
+            } => [angle_rad, distance_nm],
+        };
+        let back = geometry.fixed_distance().unwrap();
+        assert_eq!(std::mem::discriminant(&back), std::mem::discriminant(&site));
+        for (actual, expected) in numbers(back).iter().zip(numbers(site)) {
+            assert!((actual - expected).abs() < 1.0e-14);
+        }
+    }
+    // Out of the plane, or with a shared origin, GROMACS has no such form.
+    assert!(
+        frame(&[-1.0, 0.5, 0.5], &[-1.0, 1.0, 0.0], [-0.02, 0.0, 0.05])
+            .fixed_distance()
+            .is_none()
+    );
+}
+
+#[test]
+fn local_frames_of_rigid_molecules_become_plain_weights() {
+    let atom = atoms(6);
+    let water = [[0.1, 0.2, 0.3], [0.15, 0.27, 0.34], [0.03, 0.26, 0.28]];
+    let distance = |first: usize, second: usize| {
+        (0..3)
+            .map(|axis| {
+                let difference: f64 = water[first][axis] - water[second][axis];
+                difference.powi(2)
+            })
+            .sum::<f64>()
+            .sqrt()
+    };
+    let sites = [
+        frame(&[-1.0, 0.5, 0.5], &[-1.0, 1.0, 0.0], [0.015, 0.0, 0.0]),
+        frame(&[-1.0, 0.5, 0.5], &[-1.0, 1.0, 0.0], [-0.04, 0.0, 0.057]),
+    ];
+    let mut topology = Topology::new();
+    for (index, site) in sites.iter().enumerate() {
+        topology
+            .add_virtual_site_with_geometry(atom[3 + index], atom[..3].to_vec(), site.clone())
+            .unwrap();
+    }
+    assert_eq!(topology.simplify_rigid_virtual_sites(), 0);
+    for (first, second) in [(0, 1), (0, 2), (2, 1)] {
+        topology
+            .add_constraint(
+                atom[first],
+                atom[second],
+                Length::new(distance(first, second)),
+            )
+            .unwrap();
+    }
+    assert_eq!(topology.simplify_rigid_virtual_sites(), 2);
+    assert!(matches!(
+        topology.virtual_sites[0].geometry,
+        VirtualSiteGeometry::Linear { .. }
+    ));
+    assert!(matches!(
+        topology.virtual_sites[1].geometry,
+        VirtualSiteGeometry::OutOfPlane { .. }
+    ));
+    for (site, original) in topology.virtual_sites.iter().zip(&sites) {
+        let actual = site.geometry.position(&water).unwrap();
+        let expected = original.position(&water).unwrap();
+        for axis in 0..3 {
+            assert!((actual[axis] - expected[axis]).abs() < 1.0e-14);
+        }
+    }
+}
+
+#[test]
+fn local_frames_need_consistent_weights_and_a_plane() {
+    assert!(frame(&[-1.0, 0.9], &[-1.0, 1.0], [0.1, 0.0, 0.0])
+        .validate()
+        .is_err());
+    let line = [[0.0; 3], [0.1, 0.0, 0.0], [0.2, 0.0, 0.0]];
+    let site = frame(&[-1.0, 1.0, 0.0], &[-1.0, 0.0, 1.0], [0.03, 0.04, 0.0]);
+    assert!(site.position(&line).is_err());
+    assert!(site.position(&[[0.0; 3]; 3]).is_err());
 }

@@ -60,9 +60,17 @@ pub struct DroppedTerms {
     pub virtual_sites: usize,
     pub bond_terms: usize,
     pub angle_terms: usize,
+    #[serde(default)]
+    pub urey_bradley_terms: usize,
+    #[serde(default)]
+    pub improper_harmonic_terms: usize,
     pub dihedral_terms: usize,
     pub lj_terms: usize,
     pub coulomb_terms: usize,
+    #[serde(default)]
+    pub cmap_terms: usize,
+    #[serde(default)]
+    pub position_restraint_terms: usize,
     /// Atoms removed from the pairwise nonbonded parameters.
     #[serde(default)]
     pub pairwise_atoms: usize,
@@ -122,7 +130,10 @@ impl SystemSlicer {
             slice_structure(input.structure, atoms, &mappings, options, &mut dropped)?;
         let topology = slice_topology(input, &mappings, options, &mut dropped)?;
         let hamiltonian = slice_hamiltonian(input, &mappings, options, &mut dropped)?;
-        let frame = slice_frame(input.frame, atoms)?;
+        let frame = input
+            .frame
+            .map(|frame| select_frame_atoms(frame, atoms))
+            .transpose()?;
         let system = SlicedSystem {
             structure,
             topology,
@@ -386,7 +397,7 @@ fn slice_topology(
                 })
             })
             .collect::<MolResult<Vec<_>>>()?;
-        topology.add_virtual_site(atom, parents)?;
+        topology.add_virtual_site_with_geometry(atom, parents, site.geometry.clone())?;
     }
     Ok(topology.build())
 }
@@ -438,6 +449,52 @@ fn slice_hamiltonian(
                     allow_crossing(options, "angle potential", &mut dropped.angle_terms)?;
                 }
             },
+            PotentialTerm::UreyBradley {
+                atoms,
+                force_constant_kj_per_mol_nm2,
+                equilibrium,
+                source,
+            } => match remap_atoms_status(*atoms, atom_map) {
+                RemapStatus::Kept(atoms) => {
+                    terms.push(PotentialTerm::UreyBradley {
+                        atoms,
+                        force_constant_kj_per_mol_nm2: *force_constant_kj_per_mol_nm2,
+                        equilibrium: *equilibrium,
+                        source: source.clone(),
+                    });
+                }
+                RemapStatus::Outside => dropped.urey_bradley_terms += 1,
+                RemapStatus::Crossing => {
+                    allow_crossing(
+                        options,
+                        "Urey-Bradley potential",
+                        &mut dropped.urey_bradley_terms,
+                    )?;
+                }
+            },
+            PotentialTerm::ImproperHarmonic {
+                atoms,
+                force_constant_kj_per_mol_rad2,
+                equilibrium,
+                source,
+            } => match remap_atoms_status(*atoms, atom_map) {
+                RemapStatus::Kept(atoms) => {
+                    terms.push(PotentialTerm::ImproperHarmonic {
+                        atoms,
+                        force_constant_kj_per_mol_rad2: *force_constant_kj_per_mol_rad2,
+                        equilibrium: *equilibrium,
+                        source: source.clone(),
+                    });
+                }
+                RemapStatus::Outside => dropped.improper_harmonic_terms += 1,
+                RemapStatus::Crossing => {
+                    allow_crossing(
+                        options,
+                        "harmonic improper potential",
+                        &mut dropped.improper_harmonic_terms,
+                    )?;
+                }
+            },
             PotentialTerm::DihedralPeriodic {
                 atoms,
                 kind,
@@ -461,6 +518,70 @@ fn slice_hamiltonian(
                     allow_crossing(options, "dihedral potential", &mut dropped.dihedral_terms)?;
                 }
             },
+            PotentialTerm::DihedralRyckaertBellemans {
+                atoms,
+                coefficients_kj_per_mol,
+                source,
+            } => match remap_atoms_status(*atoms, atom_map) {
+                RemapStatus::Kept(atoms) => {
+                    terms.push(PotentialTerm::DihedralRyckaertBellemans {
+                        atoms,
+                        coefficients_kj_per_mol: *coefficients_kj_per_mol,
+                        source: source.clone(),
+                    });
+                }
+                RemapStatus::Outside => dropped.dihedral_terms += 1,
+                RemapStatus::Crossing => {
+                    allow_crossing(options, "dihedral potential", &mut dropped.dihedral_terms)?;
+                }
+            },
+            PotentialTerm::DihedralTabulated {
+                atoms,
+                table,
+                scale,
+                source,
+            } => match remap_atoms_status(*atoms, atom_map) {
+                RemapStatus::Kept(atoms) => {
+                    terms.push(PotentialTerm::DihedralTabulated {
+                        atoms,
+                        table: *table,
+                        scale: *scale,
+                        source: source.clone(),
+                    });
+                }
+                RemapStatus::Outside => dropped.dihedral_terms += 1,
+                RemapStatus::Crossing => {
+                    allow_crossing(options, "dihedral potential", &mut dropped.dihedral_terms)?;
+                }
+            },
+            PotentialTerm::PositionRestraint {
+                atoms,
+                force_constants_kj_per_mol_nm2,
+                reference_nm,
+                source,
+            } => {
+                if let RemapStatus::Kept(atoms) = remap_atoms_status(*atoms, atom_map) {
+                    terms.push(PotentialTerm::PositionRestraint {
+                        atoms,
+                        force_constants_kj_per_mol_nm2: *force_constants_kj_per_mol_nm2,
+                        reference_nm: *reference_nm,
+                        source: source.clone(),
+                    });
+                } else {
+                    dropped.position_restraint_terms += 1;
+                }
+            }
+            PotentialTerm::FlatBottomRestraint { atoms, .. } => {
+                if let RemapStatus::Kept(kept) = remap_atoms_status(*atoms, atom_map) {
+                    let mut term = term.clone();
+                    if let PotentialTerm::FlatBottomRestraint { atoms, .. } = &mut term {
+                        *atoms = kept;
+                    }
+                    terms.push(term);
+                } else {
+                    dropped.position_restraint_terms += 1;
+                }
+            }
             PotentialTerm::NonbondedLj126 {
                 atoms,
                 sigma,
@@ -493,8 +614,67 @@ fn slice_hamiltonian(
                     dropped.coulomb_terms += 1;
                 }
             }
+            PotentialTerm::Cmap {
+                atoms,
+                grid,
+                source,
+            } => match remap_atoms_status(*atoms, atom_map) {
+                RemapStatus::Kept(atoms) => {
+                    terms.push(PotentialTerm::Cmap {
+                        atoms,
+                        grid: *grid,
+                        source: source.clone(),
+                    });
+                }
+                RemapStatus::Outside => dropped.cmap_terms += 1,
+                RemapStatus::Crossing => {
+                    allow_crossing(options, "CMAP potential", &mut dropped.cmap_terms)?;
+                }
+            },
         }
     }
+    // Compact CMAP grids to only those referenced by kept CMAP terms, preserving
+    // original grid index order so full-system permutations round-trip identically.
+    let mut used_grids = vec![false; input.hamiltonian.cmap_grids.len()];
+    for term in &terms {
+        if let PotentialTerm::Cmap { grid, .. } = term {
+            if let Some(slot) = used_grids.get_mut(*grid) {
+                *slot = true;
+            }
+        }
+    }
+    let mut grid_remap = vec![0_usize; input.hamiltonian.cmap_grids.len()];
+    let mut cmap_grids = Vec::new();
+    for (old_index, used) in used_grids.into_iter().enumerate() {
+        if used {
+            grid_remap[old_index] = cmap_grids.len();
+            cmap_grids.push(input.hamiltonian.cmap_grids[old_index].clone());
+        }
+    }
+    for term in &mut terms {
+        if let PotentialTerm::Cmap { grid, .. } = term {
+            *grid = grid_remap[*grid];
+        }
+    }
+    // Tables likewise.
+    let mut used_tables = terms
+        .iter()
+        .filter_map(|term| match term {
+            PotentialTerm::DihedralTabulated { table, .. } => Some(*table),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    used_tables.sort_unstable();
+    used_tables.dedup();
+    for term in &mut terms {
+        if let PotentialTerm::DihedralTabulated { table, .. } = term {
+            *table = used_tables.partition_point(|used| *used < *table);
+        }
+    }
+    let torsion_tables = used_tables
+        .into_iter()
+        .map(|table| input.hamiltonian.torsion_tables[table].clone())
+        .collect();
     let pairwise = input
         .hamiltonian
         .pairwise
@@ -502,6 +682,8 @@ fn slice_hamiltonian(
         .map(|pairwise| slice_pairwise(pairwise, atom_map, dropped));
     Ok(Hamiltonian {
         terms,
+        cmap_grids,
+        torsion_tables,
         pairwise,
         nonbonded: input.hamiltonian.nonbonded.clone(),
         settings: input.hamiltonian.settings.clone(),
@@ -539,10 +721,16 @@ fn slice_pairwise(
     }
 }
 
-fn slice_frame(frame: Option<&Frame>, atoms: &[AtomId]) -> MolResult<Option<Frame>> {
-    let Some(frame) = frame else {
-        return Ok(None);
-    };
+/// Copies the listed atoms of a frame in the given order.
+///
+/// Step, time, and cell are kept; velocities and forces are kept when present.
+pub fn select_frame_atoms(frame: &Frame, atoms: &[AtomId]) -> MolResult<Frame> {
+    if atoms
+        .iter()
+        .any(|atom| atom.index() >= frame.particle_count())
+    {
+        return Err(MolError::invalid("selected atom is outside the frame"));
+    }
     let positions = select_components(frame.positions(), atoms)?;
     let mut sliced = Frame::new(positions)?;
     if let Some(velocities) = frame.velocities() {
@@ -554,7 +742,7 @@ fn slice_frame(frame: Option<&Frame>, atoms: &[AtomId]) -> MolResult<Option<Fram
     sliced.set_step(frame.step());
     sliced.set_time(frame.time())?;
     sliced.set_cell(frame.cell().copied())?;
-    Ok(Some(sliced))
+    Ok(sliced)
 }
 
 fn select_components(values: &[f64], atoms: &[AtomId]) -> MolResult<Vec<f64>> {
